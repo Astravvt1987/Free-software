@@ -1,0 +1,90 @@
+{
+  "name": "folio",
+  "productName": "Folio",
+  "version": "1.0.0",
+  "description": "Free PDF reader, PDF editor and document writer for Windows",
+  "main": "main.js",
+  "author": "Folio",
+  "license": "MIT",
+  "scripts": {
+    "start": "node scripts/vendor.js && electron .",
+    "vendor": "node scripts/vendor.js",
+    "dist": "node scripts/vendor.js && electron-builder --win --x64"
+  },
+  "dependencies": {
+    "html-to-docx": "^2.0.0",
+    "mammoth": "^1.13.0"
+  },
+  "devDependencies": {
+    "electron": "^45.5.0",
+    "electron-builder": "^26.18.0",
+    "pdf-lib": "^1.17.1",
+    "pdfjs-dist": "^6.5.438",
+    "resedit": "^2.0.3"
+  },
+  "build": {
+    "appId": "com.folio.app",
+    "productName": "Folio",
+    "copyright": "Free software (MIT licence)",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "renderer/**/*",
+      "build/icon.png",
+      "package.json"
+    ],
+    "afterPack": "scripts/after-pack.js",
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.ico",
+      "signAndEditExecutable": false,
+      "fileAssociations": [
+        {
+          "ext": "pdf",
+          "name": "PDF Document",
+          "description": "PDF Document",
+          "role": "Editor",
+          "icon": "build/icon.ico"
+        },
+        {
+          "ext": "docx",
+          "name": "Word Document",
+          "description": "Word Document",
+          "role": "Editor",
+          "icon": "build/icon.ico"
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Folio",
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico",
+      "artifactName": "Folio-Setup-${version}.${ext}"
+    },
+    "portable": {
+      "artifactName": "Folio-Portable-${version}.${ext}"
+    }
+  }
+}
