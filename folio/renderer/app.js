@@ -2,11 +2,13 @@ import { h, toast, modal, confirmBox, baseName, stripExt } from './util.js';
 import { icon } from './icons.js';
 import { PdfTab, mergeDialog } from './pdf-tab.js';
 import { DocTab, popupMenu } from './doc-tab.js';
+import { SheetTab, bookFromCsv } from './sheet-tab.js';
+import { SlideTab, importPptx } from './slide-tab.js';
 
 const tabs = [];
 let active = null; // tab object, or null for Home
 let closing = false;
-let docCounter = 0;
+let docCounter = 0, sheetCounter = 0, deckCounter = 0;
 
 const tabbarEl = document.getElementById('tabbar');
 const viewsEl = document.getElementById('views');
@@ -36,7 +38,7 @@ function renderTabbar() {
   const items = tabs.map((t) => {
     const el = h('div', { class: 'tab' + (t === active ? ' active' : ''), title: t.path || t.name, onclick: () => activate(t),
       onauxclick: (e) => { if (e.button === 1) { e.preventDefault(); closeTab(t); } } },
-      h('span', { class: 'ticon ' + t.type, html: icon('fileText', 15) }),
+      h('span', { class: 'ticon ' + t.type, html: icon(t.type === 'sheet' ? 'table' : t.type === 'slides' ? 'image' : 'fileText', 15) }),
       h('span', { class: 'ttitle' }, t.title),
       t.dirty ? h('span', { class: 'dot', title: 'Unsaved changes' }) : null,
       h('button', { class: 'tclose', title: 'Close (Ctrl+W)', 'aria-label': 'Close tab', onclick: (e) => { e.stopPropagation(); closeTab(t); } }, h('span', { html: icon('x', 14) })));
@@ -51,8 +53,13 @@ function renderTabbar() {
 function showNewMenu(anchor) {
   popupMenu(anchor, [
     { label: 'New document', note: 'Write a letter, report or anything else (Ctrl+N)', icon: 'filePlus', onclick: () => newDocument() },
+    { label: 'New spreadsheet', note: 'Tables, formulas and totals', icon: 'table', onclick: () => newSheet() },
+    { label: 'New presentation', note: 'Slides with text, shapes and pictures', icon: 'image', onclick: () => newDeck() },
+    '-',
     { label: 'Open a PDF…', note: 'Read, annotate and edit', icon: 'open', onclick: () => openFiles('pdf') },
     { label: 'Open a document…', note: 'Word (.docx), web page or text file', icon: 'open', onclick: () => openFiles('doc') },
+    { label: 'Open a spreadsheet…', note: 'Excel (.xlsx) or CSV', icon: 'open', onclick: () => openFiles('sheet') },
+    { label: 'Open a presentation…', note: 'PowerPoint-format (.pptx)', icon: 'open', onclick: () => openFiles('slides') },
     '-',
     { label: 'Merge PDFs…', note: 'Combine several PDFs into one', icon: 'copy', onclick: () => doMerge() }
   ]);
@@ -70,7 +77,7 @@ function activate(tab) {
 
 function addTab(tab) {
   tab.onChange = () => renderTabbar();
-  tab.onOpenRequest = () => openFiles(tab.type === 'pdf' ? 'pdf' : 'doc');
+  tab.onOpenRequest = () => openFiles(tab.type === 'pdf' ? 'pdf' : tab.type === 'sheet' ? 'sheet' : tab.type === 'slides' ? 'slides' : 'doc');
   tab.onSpawn = ({ name, bytes }) => openPdfBytes(name, bytes);
   tabs.push(tab);
   viewsEl.append(tab.el);
@@ -114,6 +121,19 @@ async function openFileObj(f) {
     addTab(tab);
     if (!fmt) tab.savedVersion = -1;
     addRecent(f.path, f.name, 'doc');
+  } else if (f.kind === 'sheet') {
+    const book = f.format === 'csv' ? bookFromCsv(f.text) : f.book;
+    const tab = new SheetTab({ name: f.name, path: f.path, format: f.format, book });
+    addTab(tab);
+    addRecent(f.path, f.name, 'sheet');
+  } else if (f.kind === 'slides') {
+    try {
+      const { deck, images, skipped } = await importPptx(f.bytes);
+      const tab = new SlideTab({ name: f.name, path: f.path, format: 'pptx', deck, images });
+      addTab(tab);
+      addRecent(f.path, f.name, 'slides');
+      if (skipped.length) toast('Opened. Folio could not show: ' + skipped.join(', ') + '.', 'warn', 7000);
+    } catch (e) { console.error(e); toast(`Could not open "${f.name}": ${e.message}`, 'error', 6000); }
   }
 }
 
@@ -138,6 +158,16 @@ function newDocument() {
   addTab(tab);
 }
 
+function newSheet() {
+  sheetCounter++;
+  addTab(new SheetTab({ name: `Spreadsheet ${sheetCounter}.xlsx` }));
+}
+
+function newDeck() {
+  deckCounter++;
+  addTab(new SlideTab({ name: `Presentation ${deckCounter}.pptx` }));
+}
+
 async function doMerge() {
   const bytes = await mergeDialog();
   if (bytes) { await openPdfBytes('Merged.pdf', bytes); toast('Merged. Use Save to keep it.', 'success'); }
@@ -156,16 +186,20 @@ async function renderHome() {
     h('div', { class: 'home-inner' },
       h('div', { class: 'hero' },
         h('img', { src: 'icon.png', alt: '', width: 64, height: 64 }),
-        h('div', {}, h('h1', {}, 'Folio'), h('p', {}, 'Read and edit PDFs. Write documents. Free, private, and it works offline.'))),
+        h('div', {}, h('h1', {}, 'Folio'), h('p', {}, 'Read and edit PDFs. Write documents, spreadsheets and presentations. Free, private, and it works offline.'))),
       h('div', { class: 'cards' },
         card('open', 'Open a PDF', 'Read, highlight, add text, sign, and rearrange pages.', () => openFiles('pdf'), 'primary'),
         card('filePlus', 'New document', 'A Word-style editor. Save as Word, PDF, RTF and more.', () => newDocument(), 'primary'),
+        card('table', 'New spreadsheet', 'Tables and formulas. Save as Excel, CSV or PDF.', () => newSheet(), 'primary'),
+        card('image', 'New presentation', 'Slides with text, shapes and pictures. Save as .pptx or PDF.', () => newDeck(), 'primary'),
         card('fileText', 'Open a document', 'Word (.docx), web page or text file.', () => openFiles('doc')),
+        card('table', 'Open a spreadsheet', 'Excel (.xlsx) or CSV file.', () => openFiles('sheet')),
+        card('image', 'Open a presentation', 'PowerPoint-format (.pptx) file.', () => openFiles('slides')),
         card('copy', 'Merge PDFs', 'Combine several PDFs into one file.', () => doMerge())),
       h('h2', {}, 'Recent'),
       recent.length
         ? h('div', { class: 'recent' }, recent.map((r) => h('button', { class: 'rrow', title: r.path, onclick: () => openPaths([r.path]) },
-          h('span', { class: 'ticon ' + (r.kind === 'pdf' ? 'pdf' : 'doc'), html: icon('fileText', 18) }),
+          h('span', { class: 'ticon ' + (r.kind === 'pdf' ? 'pdf' : r.kind === 'sheet' ? 'sheet' : r.kind === 'slides' ? 'slides' : 'doc'), html: icon(r.kind === 'sheet' ? 'table' : r.kind === 'slides' ? 'image' : 'fileText', 18) }),
           h('span', { class: 'rname' }, r.name), h('span', { class: 'rpath' }, r.path), h('span', { class: 'rtime' }, ago(r.time)))))
         : h('p', { class: 'muted' }, 'Files you open will show up here. You can also drag a PDF or document onto this window.'),
       h('p', { class: 'foot' }, `Folio ${ver} · Free software. Your files never leave your computer.`)));
@@ -181,8 +215,8 @@ window.addEventListener('drop', async (e) => {
   const paths = [];
   for (const f of e.dataTransfer.files) {
     const p = window.folio.pathForFile(f);
-    if (p && /\.(pdf|docx|html?|txt|md)$/i.test(p)) paths.push(p);
-    else toast(`"${f.name}" isn't a PDF or document Folio can open`, 'warn');
+    if (p && /\.(pdf|docx|html?|txt|md|xlsx|xlsm|csv|pptx)$/i.test(p)) paths.push(p);
+    else toast(`"${f.name}" isn't a file Folio can open`, 'warn');
   }
   if (paths.length) await openPaths(paths);
 });
@@ -191,7 +225,7 @@ window.addEventListener('drop', async (e) => {
 window.addEventListener('keydown', (e) => {
   if (document.getElementById('modal-root').children.length) return;
   const ctrl = e.ctrlKey || e.metaKey, k = e.key.toLowerCase();
-  if (ctrl && k === 'o') { e.preventDefault(); openFiles(active && active.type === 'doc' ? 'doc' : 'any'); return; }
+  if (ctrl && k === 'o') { e.preventDefault(); openFiles(active && ['doc', 'sheet', 'slides'].includes(active.type) ? active.type : 'any'); return; }
   if (ctrl && k === 'n') { e.preventDefault(); newDocument(); return; }
   if (ctrl && k === 'w') { e.preventDefault(); if (active) closeTab(active); return; }
   if (ctrl && k === 's') { e.preventDefault(); if (active) active.save(e.shiftKey); return; }
@@ -243,4 +277,4 @@ async function offerRecovery() {
 renderTabbar();
 renderHome();
 window.folio.ready().then((paths) => { if (paths && paths.length) openPaths(paths); else offerRecovery(); });
-window.__folio = { tabs: () => tabs, openPaths, newDocument, activate, get active() { return active; } }; // used by automated tests
+window.__folio = { tabs: () => tabs, openPaths, newDocument, newSheet, newDeck, activate, get active() { return active; } }; // used by automated tests

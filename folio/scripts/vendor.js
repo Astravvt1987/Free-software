@@ -27,4 +27,5 @@ copyDir(path.join(pdfjs, 'standard_fonts'), path.join(out, 'standard_fonts'));
 copyDir(path.join(pdfjs, 'wasm'), path.join(out, 'wasm'));
 copyDir(path.join(pdfjs, 'iccs'), path.join(out, 'iccs'));
 copyFile(path.join(nm, 'pdf-lib', 'dist', 'pdf-lib.min.js'), path.join(out, 'pdf-lib.min.js'));
+copyFile(path.join(nm, 'jszip', 'dist', 'jszip.min.js'), path.join(out, 'jszip.min.js'));
 console.log('vendor files ready');

@@ -36,7 +36,7 @@ const PDF_FILTER = [{ name: 'PDF documents', extensions: ['pdf'] }];
 function extractOpenPaths(argv) {
   return argv
     .slice(app.isPackaged ? 1 : 2)
-    .filter((a) => /\.(pdf|docx|html?|txt|md)$/i.test(a) && fs.existsSync(a));
+    .filter((a) => /\.(pdf|docx|html?|txt|md|xlsx|xlsm|csv|pptx)$/i.test(a) && fs.existsSync(a));
 }
 
 function createWindow() {
@@ -104,6 +104,8 @@ function kindOf(p) {
   const ext = path.extname(p).toLowerCase();
   if (ext === '.pdf') return 'pdf';
   if (['.docx', '.html', '.htm', '.txt', '.md'].includes(ext)) return 'doc';
+  if (['.xlsx', '.xlsm', '.csv'].includes(ext)) return 'sheet';
+  if (ext === '.pptx') return 'slides';
   return 'unknown';
 }
 
@@ -132,15 +134,176 @@ async function readForRenderer(p) {
     const html = text.split(/\r?\n/).map((l) => `<p>${esc(l) || '<br>'}</p>`).join('');
     return { kind, path: p, name, format: ext.slice(1), html };
   }
+  if (kind === 'sheet') {
+    const ext = path.extname(p).toLowerCase();
+    if (ext === '.csv') return { kind, path: p, name, format: 'csv', text: await fs.promises.readFile(p, 'utf8') };
+    return { kind, path: p, name, format: 'xlsx', book: await readXlsx(p) };
+  }
+  if (kind === 'slides') {
+    const buf = await fs.promises.readFile(p);
+    return { kind, path: p, name, format: 'pptx', bytes: new Uint8Array(buf) };
+  }
   throw new Error('Unsupported file type');
 }
+
+// ---------- spreadsheets (.xlsx) ----------
+const MAX_ROWS = 5000, MAX_COLS = 200;
+const colLetters = (i) => { let s = ''; i += 1; while (i > 0) { const m = (i - 1) % 26; s = String.fromCharCode(65 + m) + s; i = Math.floor((i - 1) / 26); } return s; };
+const argbToHex = (c) => (c && c.argb && /^[0-9a-f]{6,8}$/i.test(c.argb) ? '#' + c.argb.slice(-6).toLowerCase() : null);
+const hexToArgb = (h) => 'FF' + String(h).replace('#', '').toUpperCase();
+
+function fmtFromExcel(f) {
+  if (!f || f === 'General') return {};
+  const dp = ((f.split(';')[0].split('.')[1] || '').match(/0/g) || []).length;
+  if (f.includes('%')) return { fmt: 'percent', dp };
+  if (/[£$€]/.test(f)) return { fmt: 'currency', dp };
+  if (/(^|[^a-z])(d{1,4}|m{1,4}|y{2,4})([^a-z]|$)/i.test(f.replace(/"[^"]*"/g, ''))) return { fmt: 'date' };
+  if (/0/.test(f)) return { fmt: 'number', dp };
+  return {};
+}
+function fmtToExcel(c) {
+  const z = (n) => (n > 0 ? '.' + '0'.repeat(n) : '');
+  if (c.fmt === 'number') return '#,##0' + z(c.dp ?? 2);
+  if (c.fmt === 'currency') return '"£"#,##0' + z(c.dp ?? 2);
+  if (c.fmt === 'percent') return '0' + z(Math.min(c.dp ?? 2, 2)) + '%';
+  if (c.fmt === 'date') return 'dd/mm/yyyy';
+  return 'General';
+}
+
+async function readXlsx(file) {
+  const ExcelJS = require('exceljs');
+  const wb = new ExcelJS.Workbook();
+  await wb.xlsx.readFile(file);
+  let truncated = false;
+  const sheets = wb.worksheets.map((ws) => {
+    const cells = {}; const colW = {}; let maxR = 0, maxC = 0;
+    ws.eachRow({ includeEmpty: false }, (row, rn) => {
+      if (rn > MAX_ROWS) { truncated = true; return; }
+      row.eachCell({ includeEmpty: false }, (cell, cn) => {
+        if (cn > MAX_COLS) { truncated = true; return; }
+        let v = cell.value; const out = {};
+        if (cell.formula) v = '=' + cell.formula;
+        else if (v && typeof v === 'object') {
+          if (v instanceof Date) v = Math.floor(v.getTime() / 86400000) + 25569 + ((v.getTime() % 86400000) / 86400000);
+          else if (Array.isArray(v.richText)) v = v.richText.map((t) => t.text).join('');
+          else if (v.hyperlink !== undefined && v.text !== undefined) v = typeof v.text === 'object' ? (v.text.richText || []).map((t) => t.text).join('') : v.text;
+          else if (v.error) v = v.error;
+          else if (v.result !== undefined) v = v.result;
+          else v = String(v);
+        }
+        if (v === null || v === undefined || v === '') { if (!cell.style || !cell.style.fill) return; v = ''; }
+        out.v = v;
+        const st = cell.style || {};
+        if (st.font) { if (st.font.bold) out.b = 1; if (st.font.italic) out.i = 1; const col = argbToHex(st.font.color); if (col && col !== '#000000') out.color = col; }
+        if (st.fill && st.fill.type === 'pattern' && st.fill.pattern === 'solid') { const bg = argbToHex(st.fill.fgColor); if (bg && bg !== '#ffffff') out.bg = bg; }
+        if (st.alignment && ['left', 'center', 'right'].includes(st.alignment.horizontal)) out.al = st.alignment.horizontal;
+        Object.assign(out, fmtFromExcel(st.numFmt));
+        if (cell.type === ExcelJS.ValueType.Date && !out.fmt) out.fmt = 'date';
+        cells[colLetters(cn - 1) + rn] = out;
+        maxR = Math.max(maxR, rn); maxC = Math.max(maxC, cn);
+      });
+    });
+    ws.columns.forEach((c, i) => { if (c && c.width && i < MAX_COLS) colW[i] = Math.round(c.width * 7 + 5); });
+    return { name: ws.name.slice(0, 31), cells, colW, rowH: {}, rows: Math.min(MAX_ROWS, Math.max(200, maxR + 40)), cols: Math.min(MAX_COLS, Math.max(26, maxC + 4)) };
+  });
+  if (!sheets.length) sheets.push({ name: 'Sheet1', cells: {}, colW: {}, rowH: {}, rows: 200, cols: 26 });
+  return { sheets, active: 0, truncated };
+}
+
+ipcMain.handle('sheet:export-xlsx', async (_e, { book }) => {
+  const ExcelJS = require('exceljs');
+  const wb = new ExcelJS.Workbook();
+  wb.creator = 'Folio';
+  for (const sh of book.sheets) {
+    const ws = wb.addWorksheet(sh.name || 'Sheet');
+    for (const [k, c] of Object.entries(sh.cells)) {
+      const m = /^([A-Z]+)(\d+)$/.exec(k); if (!m) continue;
+      let ci = 0; for (const ch of m[1]) ci = ci * 26 + (ch.charCodeAt(0) - 64);
+      const cell = ws.getCell(+m[2], ci);
+      if (typeof c.v === 'string' && c.v.length > 1 && c.v[0] === '=') {
+        const r = c.r;
+        cell.value = { formula: c.v.slice(1), result: r && typeof r === 'object' && r.error ? { error: r.error } : r };
+      } else if (c.v !== '' && c.v != null) cell.value = c.v;
+      const font = {};
+      if (c.b) font.bold = true; if (c.i) font.italic = true; if (c.color) font.color = { argb: hexToArgb(c.color) };
+      if (Object.keys(font).length) cell.font = { name: 'Calibri', size: 11, ...font };
+      if (c.bg) cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: hexToArgb(c.bg) } };
+      if (c.al) cell.alignment = { horizontal: c.al };
+      const nf = fmtToExcel(c); if (nf !== 'General') cell.numFmt = nf;
+    }
+    for (const [i, w] of Object.entries(sh.colW || {})) ws.getColumn(+i + 1).width = Math.max(2, (w - 5) / 7);
+  }
+  const buf = await wb.xlsx.writeBuffer();
+  return new Uint8Array(buf);
+});
+
+// ---------- presentations (.pptx) ----------
+ipcMain.handle('slides:export-pptx', async (_e, { deck, title }) => {
+  const PptxGenJS = require('pptxgenjs');
+  const pptx = new PptxGenJS();
+  pptx.layout = 'LAYOUT_WIDE'; // 13.333 x 7.5 in; our 960 x 540 canvas maps at 72 px per inch
+  pptx.title = title || 'Presentation';
+  pptx.author = 'Folio';
+  const I = (px) => px / 72;
+  const hex = (c) => String(c || '#000000').replace('#', '').toUpperCase();
+  for (const sl of deck.slides) {
+    const slide = pptx.addSlide();
+    slide.background = { color: hex(sl.bg || '#ffffff') };
+    for (const o of sl.objs) {
+      const pos = { x: I(o.x), y: I(o.y), w: Math.max(0.05, I(o.w)), h: Math.max(0.05, I(o.h)) };
+      if (o.type === 'text') {
+        if (!String(o.text || '').trim()) continue;
+        slide.addText(o.text, { ...pos, fontFace: o.font || 'Calibri', fontSize: o.size || 24, bold: !!o.bold, italic: !!o.italic, color: hex(o.color), align: o.align || 'left', valign: o.valign || 'top', margin: 4, fit: 'none', fill: o.fill ? { color: hex(o.fill) } : undefined });
+      } else if (o.type === 'rect' || o.type === 'ellipse') {
+        const line = o.lineW > 0 ? { color: hex(o.line), width: o.lineW * 0.75 } : { type: 'none' };
+        const opts = { ...pos, fill: o.fill ? { color: hex(o.fill) } : { type: 'none' }, line };
+        if (String(o.text || '').trim()) slide.addText(o.text, { ...opts, shape: o.type === 'ellipse' ? pptx.ShapeType.ellipse : pptx.ShapeType.rect, fontFace: o.font || 'Calibri', fontSize: o.size || 24, bold: !!o.bold, italic: !!o.italic, color: hex(o.color), align: o.align || 'center', valign: 'middle', margin: 4 });
+        else slide.addShape(o.type === 'ellipse' ? pptx.ShapeType.ellipse : pptx.ShapeType.rect, opts);
+      } else if (o.type === 'line') {
+        const flipH = o.w < 0, flipV = o.h < 0;
+        const x = Math.min(o.x, o.x + o.w), y = Math.min(o.y, o.y + o.h);
+        slide.addShape(pptx.ShapeType.line, { x: I(x), y: I(y), w: I(Math.abs(o.w)), h: I(Math.abs(o.h)), flipH, flipV, line: { color: hex(o.line), width: Math.max(0.5, (o.lineW || 3) * 0.75), endArrowType: o.arrow ? 'triangle' : undefined } });
+      } else if (o.type === 'image' && o.src) {
+        slide.addImage({ data: o.src, ...pos });
+      }
+    }
+    if (sl.notes && sl.notes.trim()) slide.addNotes(sl.notes);
+  }
+  const out = await pptx.write({ outputType: 'nodebuffer' });
+  return new Uint8Array(out);
+});
+
+// ---------- HTML pages to PDF / printer (spreadsheets and slides) ----------
+async function withHiddenPage(html, fn) {
+  const win = new BrowserWindow({ show: false, webPreferences: { sandbox: true, javascript: false } });
+  try {
+    await win.loadURL('data:text/html;charset=utf-8;base64,' + Buffer.from(html, 'utf8').toString('base64'));
+    return await fn(win);
+  } finally { setTimeout(() => { try { win.destroy(); } catch {} }, 600); }
+}
+ipcMain.handle('office:html-pdf', async (_e, { html, width, height, landscape }) => {
+  return withHiddenPage(html, async (win) => {
+    const o = { printBackground: true, preferCSSPageSize: !!width, margins: { top: 0, bottom: 0, left: 0, right: 0 } };
+    if (!width) { o.pageSize = 'A4'; o.landscape = !!landscape; o.margins = { top: 0.4, bottom: 0.4, left: 0.4, right: 0.4 }; }
+    return new Uint8Array(await win.webContents.printToPDF(o));
+  });
+});
+ipcMain.handle('office:html-print', async (_e, { html }) => {
+  return withHiddenPage(html, (win) => new Promise((resolve) => {
+    win.webContents.print({ silent: false, printBackground: true }, (success, reason) => resolve({ success, reason }));
+  }));
+});
+
+// Closing: renderer tells us if there is unsaved work
 
 // ---------- IPC ----------
 ipcMain.handle('file:open-dialog', async (_e, { kinds }) => {
   const filters = [];
   if (kinds === 'pdf') filters.push(...PDF_FILTER);
   else if (kinds === 'doc') filters.push({ name: 'Documents', extensions: ['docx', 'html', 'htm', 'txt', 'md'] });
-  else filters.push({ name: 'PDF and documents', extensions: ['pdf', 'docx', 'html', 'htm', 'txt', 'md'] });
+  else if (kinds === 'sheet') filters.push({ name: 'Spreadsheets', extensions: ['xlsx', 'xlsm', 'csv'] });
+  else if (kinds === 'slides') filters.push({ name: 'Presentations', extensions: ['pptx'] });
+  else filters.push({ name: 'All Folio files', extensions: ['pdf', 'docx', 'html', 'htm', 'txt', 'md', 'xlsx', 'xlsm', 'csv', 'pptx'] });
   const r = await dialog.showOpenDialog(mainWindow, { properties: ['openFile', 'multiSelections'], filters });
   if (r.canceled) return [];
   const out = [];

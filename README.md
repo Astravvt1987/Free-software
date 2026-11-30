@@ -4,6 +4,6 @@ Free, open-source apps, MIT licensed. Download the latest builds from the [Relea
 
 | App | What it is |
 | --- | --- |
-| [Folio](folio) | PDF reader, PDF editor and document writer for Windows. Saves PDF, Word (.docx) and RTF. Works offline. |
+| [Folio](folio) | PDF reader and editor, document writer, spreadsheet and presentation maker for Windows. Saves PDF, Word (.docx), Excel (.xlsx), CSV and .pptx. Works offline. |
 
-Each app lives in its own folder and has its own release tags (for example `folio-v1.0.0`).
+Each app lives in its own folder and has its own release tags (for example `folio-v1.1.0`).

@@ -1,0 +1,25 @@
+import { Calculator, parseInput, shiftFormula, displayValue, addr } from '../renderer/formula.js';
+const book = { sheets: [{ name: 'Sheet1', cells: {} }, { name: 'Costs', cells: { A1: { v: 5 }, A2: { v: 7 } } }] };
+const s = book.sheets[0];
+const set = (a, t) => { s.cells[a] = { v: parseInput(t) }; };
+set('A1', '10'); set('A2', '20'); set('A3', '30'); set('B1', 'apple'); set('B2', 'pear'); set('B3', 'apple');
+set('C1', '=SUM(A1:A3)'); set('C2', '=A1*2+A2^2/10'); set('C3', '=IF(C1>50,"big","small")'); set('C4', '=AVERAGE(A1:A3)&" avg"');
+set('C5', '=COUNTIF(B1:B3,"apple")'); set('C6', '=SUMIF(B1:B3,"apple",A1:A3)'); set('C7', '=Costs!A1+Costs!A2'); set('C8', "='Costs'!A2*2");
+set('C9', '=1/0'); set('C10', '=IFERROR(1/0,"oops")'); set('C11', '=D11'); set('D11', '=C11'); set('C12', '=ROUND(2.345,2)'); set('C13', '=-A1+-2'); set('C14', '=2^3^2');
+set('C15', '=VLOOKUP("pear",B1:C3,2,FALSE)'); set('C16', '=50%*A1'); set('C17', '=MAX(A1:A3,100)'); set('C18', '=A1=10'); set('C19', '=UPPER(LEFT(B1,3))'); set('C20', '=NOPE(1)');
+const calc = new Calculator(book);
+const exp = { C1: 60, C2: 60, C3: 'big', C4: '20 avg', C5: 2, C6: 40, C7: 12, C8: 14, C9: '#DIV/0!', C10: 'oops', C11: '#CIRC!', C12: 2.35, C13: -12, C14: 512, C15: 60, C16: 5, C17: 100, C18: true, C19: 'APP', C20: '#NAME?' };
+let bad = 0;
+for (const [a, e] of Object.entries(exp)) { const v = calc.get(s, a.charCodeAt(0) - 65, +a.slice(1) - 1); const got = displayValue(v, {}); const ok = String(got) === String(e === true ? 'TRUE' : e); if (!ok) { bad++; console.log('FAIL', a, s.cells[a].v, '=>', got, 'expected', e); } }
+console.log('shift', shiftFormula('=SUM(A1:B2)+$C$1+Costs!A1', 1, 2));
+console.log(bad ? bad + ' failures' : 'all formula tests passed');
+import { adjustRefs } from '../renderer/formula.js';
+const t = (got, exp) => { if (got !== exp) { console.log('ADJUST FAIL', got, 'expected', exp); process.exitCode = 1; } };
+t(adjustRefs('=SUM(A1:A5)+B3', 'S', 'S', 'row', 2, 1), '=SUM(A1:A6)+B4');
+t(adjustRefs('=SUM(A1:A5)+B4', 'S', 'S', 'row', 2, -1), '=SUM(A1:A4)+B3');
+t(adjustRefs('=B3', 'S', 'S', 'row', 2, -1), '=#REF!');
+t(adjustRefs('=A1+C1', 'S', 'S', 'col', 1, 2), '=A1+E1');
+t(adjustRefs('=Other!A5+A5', 'S', 'S', 'row', 0, 1), '=Other!A5+A6');
+t(adjustRefs('="A5"&A5', 'S', 'S', 'row', 0, 1), '="A5"&A6');
+t(adjustRefs("='S'!A5", 'S', 'Z', 'row', 0, 1), "='S'!A6");
+console.log('adjust tests done');
