@@ -1,0 +1,15 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'">
+<style>
+html,body{margin:0;height:100%;background:#14212b;color:#fff;font:14px "Segoe UI",system-ui,Arial,sans-serif;overflow:hidden;-webkit-app-region:drag;user-select:none}
+.row{display:flex;align-items:center;gap:10px;height:100%;padding:0 12px}
+.dot{width:12px;height:12px;border-radius:50%;background:#e84040;animation:b 1.2s infinite}
+.dot.p{animation:none;background:#e0a030}
+@keyframes b{50%{opacity:.25}}
+.t{font-variant-numeric:tabular-nums;font-size:18px;font-weight:600;flex:1}
+button{-webkit-app-region:no-drag;border:0;border-radius:8px;padding:7px 12px;font:inherit;color:#fff;background:#274352;cursor:pointer}
+button.s{background:#e84040;font-weight:700}
+</style></head>
+<body><div class="row"><span class="dot" id="d"></span><span class="t" id="t">Starting…</span><button id="p">Pause</button><button class="s" id="s">Stop</button></div>
+<script src="bar.js"></script></body></html>

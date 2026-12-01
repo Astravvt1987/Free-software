@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data: file: blob:; media-src 'self' file: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'">
+<title>Reel</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <div class="brand"><span class="dot"></span>Reel</div>
+  <nav>
+    <button data-view="record" class="tab on">Record</button>
+    <button data-view="library" class="tab">Library</button>
+    <button data-view="edit" class="tab">Editor</button>
+  </nav>
+  <div class="sp"></div>
+  <span class="ver" id="ver"></span>
+</header>
+
+<main>
+  <!-- RECORD -->
+  <section id="view-record" class="view on">
+    <div class="rec-left">
+      <div class="h2">1. What do you want to record?</div>
+      <div class="rec-tools"><button id="refreshSrc" class="btn sm">Refresh list</button></div>
+      <div id="sources" class="sources"></div>
+    </div>
+    <div class="rec-right">
+      <div class="h2">2. Options</div>
+      <label class="opt"><input type="checkbox" id="optMic" checked> Microphone</label>
+      <select id="micSel" class="sel"></select>
+      <label class="opt"><input type="checkbox" id="optSys"> Computer sound (Windows)</label>
+      <label class="opt"><input type="checkbox" id="optCam"> Webcam bubble on the screen</label>
+      <select id="camSel" class="sel"></select>
+      <select id="camPos" class="sel">
+        <option value="br">Bottom right</option><option value="bl">Bottom left</option>
+        <option value="tr">Top right</option><option value="tl">Top left</option>
+      </select>
+      <div class="row2">
+        <label>Frame rate<select id="fps" class="sel"><option value="30">30 fps</option><option value="60">60 fps</option><option value="15">15 fps</option></select></label>
+        <label>Quality<select id="qual" class="sel"><option value="12000000">High</option><option value="6000000" selected>Medium</option><option value="3000000">Small file</option></select></label>
+      </div>
+      <label class="opt"><input type="checkbox" id="optCount" checked> 3 second countdown</label>
+      <button id="startRec" class="btn rec">● Start recording</button>
+      <p class="hint">Reel minimises while you record. A small bar shows the time with Pause and Stop. Press <b>Ctrl+Shift+R</b> any time to stop. Recordings are saved in your Videos folder, in a folder called Reel.</p>
+    </div>
+  </section>
+
+  <!-- LIBRARY -->
+  <section id="view-library" class="view">
+    <div class="bar">
+      <div class="h2" style="margin:0">Your recordings</div>
+      <div class="sp"></div>
+      <button id="libImport" class="btn sm">Add a video from your computer</button>
+      <button id="libProject" class="btn sm">Open project</button>
+      <button id="libFolder" class="btn sm">Open folder</button>
+    </div>
+    <div id="libEmpty" class="empty" hidden>No recordings yet. Go to Record and make your first one.</div>
+    <div id="libGrid" class="grid"></div>
+  </section>
+
+  <!-- EDITOR -->
+  <section id="view-edit" class="view">
+    <div class="toolbar">
+      <button class="btn sm" id="eAddVideo">+ Video</button>
+      <button class="btn sm" id="eAddMusic">+ Music</button>
+      <button class="btn sm" id="eAddText">+ Text</button>
+      <button class="btn sm" id="eAddImage">+ Picture</button>
+      <span class="vsep"></span>
+      <button class="btn sm" id="eSplit" title="Split at the playhead (S)">Split</button>
+      <button class="btn sm" id="eDup">Duplicate</button>
+      <button class="btn sm" id="eLeft" title="Move earlier">◀</button>
+      <button class="btn sm" id="eRight" title="Move later">▶</button>
+      <button class="btn sm warn" id="eDel" title="Delete (Del)">Delete</button>
+      <span class="vsep"></span>
+      <button class="btn sm" id="eUndo" title="Ctrl+Z">Undo</button>
+      <button class="btn sm" id="eRedo" title="Ctrl+Y">Redo</button>
+      <div class="sp"></div>
+      <button class="btn sm" id="eSave">Save project</button>
+      <button class="btn primary" id="eExport">Export video</button>
+    </div>
+    <div class="edit-mid">
+      <div class="stage-wrap" id="stageWrap">
+        <div class="stage" id="stage">
+          <video id="pv" playsinline></video>
+          <canvas id="ovc"></canvas>
+        </div>
+        <div class="stage-empty" id="stageEmpty">Add a video to start editing.<br><button class="btn" id="eAddVideo2">+ Add video</button></div>
+      </div>
+      <aside class="insp" id="insp"></aside>
+    </div>
+    <div class="transport">
+      <button class="btn sm" id="tPlay">▶ Play</button>
+      <span class="time" id="tTime">0:00.0 / 0:00.0</span>
+      <div class="sp"></div>
+      <label class="zoom">Zoom <input type="range" id="tZoom" min="10" max="300" value="80"></label>
+    </div>
+    <div class="tl" id="tl"><div class="tl-in" id="tlIn"></div></div>
+    <audio id="pa"></audio>
+  </section>
+</main>
+
+<div id="toast" class="toast" hidden></div>
+<div id="modal" class="modal" hidden><div class="card" id="modalCard"></div></div>
+<div id="dropnote" class="dropnote" hidden>Drop a video to add it</div>
+
+<script src="common.js"></script>
+<script src="record.js"></script>
+<script src="editor.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

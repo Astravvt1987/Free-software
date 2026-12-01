@@ -1,0 +1,37 @@
+name: Reel release
+# Builds the Windows installer for Reel and attaches it to a GitHub release (tag reel-vX.Y.Z).
+# Runs when Reel changes on main, when a tag such as reel-v1.0.0 is pushed, or by hand from the Actions tab.
+on:
+  push:
+    tags: ['reel-v*']
+    branches: [main]
+    paths: ['reel/**', '.github/workflows/reel-release.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: reel
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install --no-audit --no-fund
+      - run: npm run dist
+      - name: Work out the version
+        id: v
+        shell: bash
+        run: echo "version=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: reel-v${{ steps.v.outputs.version }}
+          name: Reel ${{ steps.v.outputs.version }}
+          body: Free screen recorder and video editor for Windows.
+          files: |
+            reel/dist/Reel-Setup-*.exe
+            reel/dist/Reel-Portable-*.exe

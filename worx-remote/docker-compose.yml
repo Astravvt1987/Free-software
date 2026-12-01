@@ -1,0 +1,22 @@
+# Worx Remote server: the official open-source RustDesk server (ID/rendezvous server and relay).
+# Run this on your NAS (Coolify > New resource > Docker Compose, or `docker compose up -d`).
+# The data folder holds your server key. Back it up: if you lose it, every client has to be set up again.
+services:
+  hbbs:
+    container_name: worx-remote-hbbs
+    image: rustdesk/rustdesk-server:latest
+    command: hbbs
+    volumes:
+      - ./data:/root
+    network_mode: host
+    depends_on:
+      - hbbr
+    restart: unless-stopped
+  hbbr:
+    container_name: worx-remote-hbbr
+    image: rustdesk/rustdesk-server:latest
+    command: hbbr
+    volumes:
+      - ./data:/root
+    network_mode: host
+    restart: unless-stopped

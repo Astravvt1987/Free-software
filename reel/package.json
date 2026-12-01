@@ -1,0 +1,47 @@
+{
+  "name": "reel",
+  "productName": "Reel",
+  "version": "1.0.0",
+  "description": "Free screen recorder and video editor for Windows",
+  "main": "main.js",
+  "author": "PS Digital Worx",
+  "license": "MIT",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win --x64"
+  },
+  "dependencies": {
+    "@ffmpeg-installer/ffmpeg": "^1.1.0"
+  },
+  "devDependencies": {
+    "electron": "^45.5.0",
+    "electron-builder": "^26.18.0",
+    "resedit": "^2.0.3"
+  },
+  "build": {
+    "appId": "com.psdigitalworx.reel",
+    "productName": "Reel",
+    "copyright": "Free software (MIT licence)",
+    "directories": { "output": "dist", "buildResources": "build" },
+    "files": ["main.js", "preload.js", "renderer/**/*", "build/icon.png", "package.json"],
+    "asarUnpack": ["node_modules/@ffmpeg-installer/**"],
+    "afterPack": "scripts/after-pack.js",
+    "win": {
+      "target": [{ "target": "nsis", "arch": ["x64"] }, { "target": "portable", "arch": ["x64"] }],
+      "icon": "build/icon.ico",
+      "signAndEditExecutable": false,
+      "fileAssociations": [
+        { "ext": "reel", "name": "Reel project", "description": "Reel project", "role": "Editor", "icon": "build/icon.ico" }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "artifactName": "Reel-Setup-${version}.exe"
+    },
+    "portable": { "artifactName": "Reel-Portable-${version}.exe" }
+  }
+}
