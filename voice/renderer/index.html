@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; connect-src 'self'; media-src 'self' blob:; img-src 'self' data:; style-src 'self' 'unsafe-inline'">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Worx Voice</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1 id="title">Worx Voice</h1>
+  <div class="hbtns">
+    <button class="icon" id="btnNotes" aria-label="Notes, to-dos and reminders" title="Notes, to-dos and reminders">Notes</button>
+    <button class="icon" id="btnSettings" aria-label="Settings" title="Settings">Settings</button>
+  </div>
+</header>
+
+<main>
+  <section id="setup" class="card" hidden aria-labelledby="setupH">
+    <h2 id="setupH">Let's get you set up</h2>
+    <ul id="setupList"></ul>
+  </section>
+
+  <button id="orb" class="orb idle" aria-label="Talk to the assistant. Press to start or stop listening."><span class="ring"></span><span class="core"></span></button>
+  <p id="status" role="status" aria-live="polite">Starting…</p>
+  <p id="hint" class="muted"></p>
+
+  <div id="confirmBox" class="card warn" hidden role="alertdialog" aria-labelledby="confQ">
+    <p id="confQ"></p>
+    <div class="row"><button class="btn" id="confNo">No</button><button class="btn primary" id="confYes">Yes, go ahead</button></div>
+    <p class="muted small">You can also just say yes or no.</p>
+  </div>
+
+  <div id="log" class="log" aria-live="polite" aria-label="Conversation"></div>
+</main>
+
+<footer>
+  <form id="typed" autocomplete="off">
+    <label for="typeBox" class="sr">Type a message instead</label>
+    <input id="typeBox" type="text" placeholder="Or type here and press Enter…" maxlength="1000">
+    <button class="btn primary" type="submit">Send</button>
+  </form>
+  <div class="row small">
+    <button class="link" id="btnStop">Stop talking</button>
+    <button class="link" id="btnNew">New conversation</button>
+    <span id="usage" class="muted"></span>
+  </div>
+</footer>
+
+<div id="panel" class="panel" hidden role="dialog" aria-modal="true" aria-labelledby="panelH">
+  <div class="panelin">
+    <div class="row between"><h2 id="panelH">Settings</h2><button class="btn" id="panelClose">Close</button></div>
+    <div id="panelBody"></div>
+  </div>
+</div>
+
+<script src="wake.js"></script>
+<script src="audio.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
