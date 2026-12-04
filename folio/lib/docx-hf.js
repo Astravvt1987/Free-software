@@ -166,7 +166,18 @@ async function readHeaderFooter(filePath) {
       return hit ? (hit.getAttribute('r:id') || '') : '';
     };
     const titlePg = sect.getElementsByTagName('w:titlePg').length > 0;
-    const res = { headerHtml: await partToHtml(zip, rels, pick('headerReference', 'default')), footerHtml: await partToHtml(zip, rels, pick('footerReference', 'default')), differentFirstPage: titlePg, firstHeaderHtml: '', firstFooterHtml: '' };
+    // page size, orientation and margins
+    let page = null;
+    const pgSz = sect.getElementsByTagName('w:pgSz')[0], pgMar = sect.getElementsByTagName('w:pgMar')[0];
+    if (pgSz) {
+      const w = parseInt(attr(pgSz, 'w'), 10), hh = parseInt(attr(pgSz, 'h'), 10);
+      const SIZES = { A4: [11906, 16838], A3: [16838, 23811], A5: [8391, 11906], Letter: [12240, 15840], Legal: [12240, 20160] };
+      const lo = Math.min(w, hh), hi = Math.max(w, hh);
+      const size = Object.keys(SIZES).find((k) => Math.abs(SIZES[k][0] - lo) < 80 && Math.abs(SIZES[k][1] - hi) < 80) || null;
+      const mm = (n, d) => { const v = parseInt(n, 10); return Number.isFinite(v) ? Math.round((v / 1440) * 25.4 * 10) / 10 : d; };
+      page = { size, landscape: w > hh, mg: pgMar ? { t: Math.abs(mm(attr(pgMar, 'top'), 25.4)), r: mm(attr(pgMar, 'right'), 25.4), b: Math.abs(mm(attr(pgMar, 'bottom'), 25.4)), l: mm(attr(pgMar, 'left'), 25.4) } : null };
+    }
+    const res = { page,  headerHtml: await partToHtml(zip, rels, pick('headerReference', 'default')), footerHtml: await partToHtml(zip, rels, pick('footerReference', 'default')), differentFirstPage: titlePg, firstHeaderHtml: '', firstFooterHtml: '' };
     if (titlePg) { res.firstHeaderHtml = await partToHtml(zip, rels, pick('headerReference', 'first')); res.firstFooterHtml = await partToHtml(zip, rels, pick('footerReference', 'first')); }
     return res;
   } catch (e) { console.error('header/footer read failed', e); return {}; }

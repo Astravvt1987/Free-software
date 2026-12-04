@@ -1,4 +1,5 @@
 // PDF tab: viewer, annotation editor, page organiser.
+import { printDialog } from './print-dialog.js';
 import * as pdfjsLib from './vendor/pdf.min.mjs';
 import { h, toast, modal, promptText, confirmBox, uid, clamp, baseName, stripExt, tick } from './util.js';
 import { icon } from './icons.js';
@@ -1133,25 +1134,9 @@ export class PdfTab {
   }
 
   async print() {
-    this.busy(true);
-    let tmp = null;
     try {
-      const bytes = this.annots.length ? await bakeAnnotations(this.bytes, this.annots, this.images) : this.bytes;
-      tmp = await pdfjsLib.getDocument({ data: bytes.slice(), cMapUrl: VENDOR + 'cmaps/', cMapPacked: true, standardFontDataUrl: VENDOR + 'standard_fonts/', wasmUrl: VENDOR + 'wasm/', iccUrl: VENDOR + 'iccs/', isEvalSupported: false }).promise;
-      const imgs = [];
-      for (let i = 1; i <= tmp.numPages; i++) {
-        const pg = await tmp.getPage(i);
-        const vp = pg.getViewport({ scale: 1.6 });
-        const c = h('canvas', { width: Math.floor(vp.width), height: Math.floor(vp.height) });
-        const ctx = c.getContext('2d');
-        ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
-        await pg.render({ canvasContext: ctx, viewport: vp }).promise;
-        imgs.push(c.toDataURL('image/jpeg', 0.92));
-        await tick();
-      }
-      this.busy(false);
-      await window.folio.printImages(imgs);
-    } catch (e) { toast('Could not print: ' + e.message, 'error'); } finally { this.busy(false); if (tmp) tmp.destroy(); }
+      await printDialog({ title: 'Print: ' + (this.name || 'PDF'), canLayout: false, getPdf: async () => (this.annots.length ? await bakeAnnotations(this.bytes, this.annots, this.images) : this.bytes) });
+    } catch (e) { toast('Could not print: ' + e.message, 'error'); }
   }
 
   // ---------- find ----------

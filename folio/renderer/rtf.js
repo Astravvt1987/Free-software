@@ -37,16 +37,19 @@ function dataUrlBytes(url) {
   return out;
 }
 
-export function htmlToRtf(root, { pageSize = 'A4', marginMm = 25.4, title = '' } = {}) {
+export function htmlToRtf(root, { pageSize = 'A4', orientation = 'portrait', margins = { t: 25.4, r: 25.4, b: 25.4, l: 25.4 }, title = '' } = {}) {
   const fonts = ['Calibri'];
   const colors = [];
   const fontIdx = (name) => { const n = String(name || 'Calibri').split(',')[0].replace(/["']/g, '').trim() || 'Calibri'; let i = fonts.indexOf(n); if (i < 0) { fonts.push(n); i = fonts.length - 1; } return i; };
   const colorIdx = (rgb) => { const k = rgb.join(','); let i = colors.findIndex((c) => c.join(',') === k); if (i < 0) { colors.push(rgb); i = colors.length - 1; } return i + 1; };
 
-  const pageW = pageSize === 'Letter' ? 12240 : 11906;
-  const pageH = pageSize === 'Letter' ? 15840 : 16838;
-  const margin = Math.round((marginMm / 25.4) * 1440);
-  const usable = pageW - margin * 2;
+  const SZ = { A4: [11906, 16838], A3: [16838, 23811], A5: [8391, 11906], Letter: [12240, 15840], Legal: [12240, 20160] }[pageSize] || [11906, 16838];
+  const land = orientation === 'landscape';
+  const pageW = land ? SZ[1] : SZ[0];
+  const pageH = land ? SZ[0] : SZ[1];
+  const tw = (mm) => Math.round((mm / 25.4) * 1440);
+  const margin = tw(margins.l);
+  const usable = pageW - tw(margins.l) - tw(margins.r);
 
   // ----- inline runs -----
   function runStyle(el, st) {
@@ -223,5 +226,5 @@ export function htmlToRtf(root, { pageSize = 'A4', marginMm = 25.4, title = '' }
   const fontTbl = '{\\fonttbl' + fonts.map((f, i) => `{\\f${i}\\fnil\\fcharset0 ${rtfEscape(f)};}`).join('') + '}';
   const colorTbl = '{\\colortbl;' + colors.map((c) => `\\red${c[0]}\\green${c[1]}\\blue${c[2]};`).join('') + '}';
   const info = title ? `{\\info{\\title ${rtfEscape(title)}}}` : '';
-  return `{\\rtf1\\ansi\\ansicpg1252\\deff0\\uc1\n${fontTbl}\n${colorTbl}\n${info}\\paperw${pageW}\\paperh${pageH}\\margl${margin}\\margr${margin}\\margt${margin}\\margb${margin}\\viewkind1\n${body}}`;
+  return `{\\rtf1\\ansi\\ansicpg1252\\deff0\\uc1\n${fontTbl}\n${colorTbl}\n${info}\\paperw${pageW}\\paperh${pageH}${land ? '\\landscape' : ''}\\margl${tw(margins.l)}\\margr${tw(margins.r)}\\margt${tw(margins.t)}\\margb${tw(margins.b)}\\viewkind1\n${body}}`;
 }

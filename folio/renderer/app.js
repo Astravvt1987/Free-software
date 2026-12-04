@@ -117,7 +117,7 @@ async function openFileObj(f) {
   } else if (f.kind === 'doc') {
     const fmt = f.format === 'docx' || f.format === 'html' ? f.format : null;
     const name = fmt ? f.name : stripExt(f.name) + '.docx'; // text files re-save as Word
-    const tab = new DocTab({ name, path: fmt ? f.path : null, format: fmt, html: f.html, headerHtml: f.headerHtml || '', footerHtml: f.footerHtml || '', firstHeaderHtml: f.firstHeaderHtml || '', firstFooterHtml: f.firstFooterHtml || '', diffFirst: !!f.differentFirstPage });
+    const tab = new DocTab({ name, path: fmt ? f.path : null, format: fmt, html: f.html, headerHtml: f.headerHtml || '', footerHtml: f.footerHtml || '', firstHeaderHtml: f.firstHeaderHtml || '', firstFooterHtml: f.firstFooterHtml || '', diffFirst: !!f.differentFirstPage, page: f.page || null });
     addTab(tab);
     if (!fmt) tab.savedVersion = -1;
     addRecent(f.path, f.name, 'doc');

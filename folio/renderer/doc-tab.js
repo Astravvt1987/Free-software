@@ -2,6 +2,7 @@
 import { h, toast, modal, promptText, uid, debounce, baseName, stripExt, sanitizeHtml, bytesToDataUrl, escapeHtml } from './util.js';
 import { icon } from './icons.js';
 import { htmlToRtf } from './rtf.js';
+import { printDialog } from './print-dialog.js';
 
 const DOC_CSS = await (await fetch(new URL('./doc.css', import.meta.url))).text();
 
@@ -14,9 +15,12 @@ export const FORMATS = {
 };
 const FONTS = ['Calibri', 'Arial', 'Times New Roman', 'Georgia', 'Cambria', 'Verdana', 'Tahoma', 'Trebuchet MS', 'Segoe UI', 'Garamond', 'Courier New', 'Consolas'];
 const SIZES = [8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 28, 32, 36, 48, 72];
-const PAGES = { A4: { w: 210, h: 297 }, Letter: { w: 215.9, h: 279.4 } };
+const PAGES = { A4: { w: 210, h: 297 }, A3: { w: 297, h: 420 }, A5: { w: 148, h: 210 }, Letter: { w: 215.9, h: 279.4 }, Legal: { w: 215.9, h: 355.6 } };
+const PAGE_NAMES = { A4: 'A4 (21 × 29.7 cm)', A3: 'A3 (29.7 × 42 cm)', A5: 'A5 (14.8 × 21 cm)', Letter: 'US Letter (8.5 × 11 in)', Legal: 'US Legal (8.5 × 14 in)' };
 const MARGINS = [{ label: 'Normal (2.54 cm)', mm: 25.4 }, { label: 'Moderate (1.9 cm)', mm: 19.05 }, { label: 'Narrow (1.27 cm)', mm: 12.7 }, { label: 'Wide (3.81 cm)', mm: 38.1 }];
-const BLOCKS = [['p', 'Normal text'], ['h1', 'Heading 1'], ['h2', 'Heading 2'], ['h3', 'Heading 3'], ['h4', 'Heading 4'], ['blockquote', 'Quote'], ['pre', 'Code']];
+const SPACINGS = [1, 1.15, 1.5, 2, 2.5, 3];
+const SYMBOLS = '© ® ™ § ¶ † ‡ • ° ± × ÷ ≠ ≈ ≤ ≥ ∞ µ π Ω Σ √ € £ ¥ ¢ ← → ↑ ↓ ↔ ✓ ✗ ★ ☆ ♥ ☐ ☑ ½ ¼ ¾ ² ³ ¹ « » “ ” ‘ ’ – — … é è ê ë á à â ä ñ ç ü ö ô î ï ß ø å æ œ'.split(' ');
+const BLOCKS = [['p', 'Normal text'], ['h1', 'Heading 1'], ['h2', 'Heading 2'], ['h3', 'Heading 3'], ['h4', 'Heading 4'], ['h5', 'Heading 5'], ['h6', 'Heading 6'], ['blockquote', 'Quote'], ['pre', 'Code']];
 
 const tbtn = (ic, tip, onclick, cls = '') => {
   const b = h('button', { class: 'tbtn small ' + cls, title: tip, 'aria-label': tip, onclick }, h('span', { class: 'tic', html: icon(ic) }));
@@ -46,7 +50,7 @@ export function popupMenu(anchor, items) {
 document.execCommand('defaultParagraphSeparator', false, 'p');
 
 export class DocTab {
-  constructor({ name, path = null, format = null, html = '', headerHtml = '', footerHtml = '', firstHeaderHtml = '', firstFooterHtml = '', diffFirst = false }) {
+  constructor({ name, path = null, format = null, html = '', headerHtml = '', footerHtml = '', firstHeaderHtml = '', firstFooterHtml = '', diffFirst = false, page = null }) {
     this.type = 'doc';
     this.id = uid();
     this.name = name || 'Untitled document.docx';
@@ -54,8 +58,10 @@ export class DocTab {
     this.format = format;
     this.version = 0;
     this.savedVersion = 0;
-    this.pageSize = 'A4';
-    this.marginMm = 25.4;
+    this.pageSize = (page && PAGES[page.size]) ? page.size : 'A4';
+    this.orient = page && page.landscape ? 'landscape' : 'portrait';
+    this.mg = page && page.mg ? { ...page.mg } : { t: 25.4, r: 25.4, b: 25.4, l: 25.4 };
+    this.lineSpacing = 0;
     this.pageNumbers = false;
     this.diffFirst = !!diffFirst;
     this.zoom = 1;
@@ -68,6 +74,8 @@ export class DocTab {
       if (t.children.length === 1 && t.firstElementChild.classList.contains('doc')) clean = t.firstElementChild.innerHTML;
     }
     this.editor.innerHTML = clean || '<p><br></p>';
+    // alignment classes from imported Word files become real styles so they save again
+    for (const [cls, v] of [['al-center', 'center'], ['al-right', 'right'], ['al-justify', 'justify']]) this.editor.querySelectorAll('.' + cls).forEach((n) => { n.style.textAlign = v; n.classList.remove(cls); if (!n.getAttribute('class')) n.removeAttribute('class'); });
     this.hdr.innerHTML = headerHtml ? sanitizeHtml(headerHtml) : '';
     this.ftr.innerHTML = footerHtml ? sanitizeHtml(footerHtml) : '';
     this.fhdr.innerHTML = firstHeaderHtml ? sanitizeHtml(firstHeaderHtml) : '';
@@ -77,6 +85,8 @@ export class DocTab {
     this.updateStatus();
   }
 
+  get marginMm() { return this.mg.l; }
+  pageDims() { const p = PAGES[this.pageSize]; return this.orient === 'landscape' ? { w: p.h, h: p.w } : { w: p.w, h: p.h }; }
   get title() { return this.name; }
   get dirty() { return this.version !== this.savedVersion; }
 
@@ -184,7 +194,50 @@ export class DocTab {
     this.status = h('div', { class: 'statusbar' }, this.wordsEl, h('div', { class: 'spacer' }),
       h('span', { class: 'pgnote' }, 'Dashed lines show where pages will break'), this.zoomRange, this.zoomLabel);
 
-    this.el = h('div', { class: 'tabview doc-tab' }, fileRow, fmtRow, tableRow, this.findBar, this.scrollEl, this.status);
+    // ribbon tabs: Home / Insert / Layout / View
+    const rbtn = (label, tip, onclick, ic) => {
+      const b = h('button', { class: 'tbtn rb', title: tip, 'aria-label': tip, onclick }, ic ? h('span', { class: 'tic', html: icon(ic) }) : null, h('span', { class: 'tlabel' }, label));
+      b.addEventListener('mousedown', (e) => e.preventDefault());
+      return b;
+    };
+    this.lineSel = h('select', { class: 'dd', title: 'Line spacing', 'aria-label': 'Line spacing', onchange: () => { if (this.lineSel.value) this.setLineSpacing(+this.lineSel.value); this.lineSel.value = ''; } },
+      h('option', { value: '' }, 'Spacing'), ...SPACINGS.map((v) => h('option', { value: v }, v.toFixed(v === 1.15 ? 2 : 1))));
+    fmtRow.append(sep(), toggle('x2', 'sub', 'Subscript', 'subscript'), toggle('x2', 'sup', 'Superscript', 'superscript'),
+      this.lineSel, rbtn('Paragraph…', 'Spacing and indents', () => this.paragraphDialog()), rbtn('Aa ▾', 'Change case', () => this.caseMenu(caseBtn)), rbtn('☐ List', 'Insert a tick box', () => this.insertChecklist()));
+    const caseBtn = fmtRow.lastElementChild.previousElementSibling;
+    this.stateBtns.subscript.firstChild.innerHTML = '<span style="font-weight:700;font-size:13px">x<sub style="font-size:9px">2</sub></span>';
+    this.stateBtns.superscript.firstChild.innerHTML = '<span style="font-weight:700;font-size:13px">x<sup style="font-size:9px">2</sup></span>';
+    const insertRow = h('div', { class: 'toolbar fmt hidden' },
+      rbtn('Table', 'Insert table', () => this.insertTable(), 'table'), rbtn('Picture', 'Insert picture', () => this.insertImage(), 'image'), rbtn('Link', 'Insert link (Ctrl+K)', () => this.insertLink(), 'link'),
+      sep(), rbtn('Line', 'Horizontal line', () => this.exec('insertHorizontalRule'), 'minus'), rbtn('Page break', 'Start a new page', () => this.insertPageBreak(), 'pageBreak'),
+      sep(), rbtn('Date & time', 'Insert today\'s date or the time', () => this.dateMenu(insertRow.querySelector('[data-k=date]'))), rbtn('Symbol', 'Insert a symbol', () => this.symbolPanel(insertRow.querySelector('[data-k=sym]'))),
+      rbtn('Contents', 'Insert a table of contents from your headings', () => this.insertTOC()), rbtn('Tick box', 'Insert a tick box', () => this.insertChecklist()),
+      sep(), rbtn('Header', 'Edit the header', () => this.focusBand(this.hdr)), rbtn('Footer', 'Edit the footer', () => this.focusBand(this.ftr)), rbtn('Page number', 'Put the page number in the footer', () => this.insertField(this.ftr, 'page')));
+    insertRow.children[7].dataset.k = 'date'; insertRow.children[8].dataset.k = 'sym';
+    const lsel = (opts) => h('select', { class: 'dd wide' }, opts.map(([v, l]) => h('option', { value: v }, l)));
+    const lPaper = lsel(Object.keys(PAGES).map((k) => [k, PAGE_NAMES[k]])), lOri = lsel([['portrait', 'Portrait'], ['landscape', 'Landscape']]), lMar = lsel([...MARGINS.map((m) => [String(m.mm), m.label]), ['custom', 'Custom…']]);
+    const lFirst = h('input', { type: 'checkbox' }), lNums = h('input', { type: 'checkbox' });
+    lPaper.onchange = () => { this.pageSize = lPaper.value; this.layoutChanged(); };
+    lOri.onchange = () => { this.orient = lOri.value; this.layoutChanged(); };
+    lMar.onchange = () => { if (lMar.value === 'custom') { this.syncLayoutCtl(); this.pageSetup(); return; } const v = +lMar.value; this.mg = { t: v, r: v, b: v, l: v }; this.layoutChanged(); };
+    lFirst.onchange = () => { this.diffFirst = lFirst.checked; this.refreshBands(); this.layoutChanged(); };
+    lNums.onchange = () => { this.pageNumbers = lNums.checked; this.layoutChanged(); };
+    this.layoutCtl = { lPaper, lOri, lMar, lFirst, lNums };
+    const layoutRow = h('div', { class: 'toolbar fmt hidden' }, h('span', { class: 'plabel' }, 'Paper'), lPaper, lOri, h('span', { class: 'plabel' }, 'Margins'), lMar, sep(),
+      h('label', { class: 'chk inl' }, lFirst, 'Different first page'), h('label', { class: 'chk inl' }, lNums, 'Page numbers'), sep(), rbtn('More…', 'All page options', () => this.pageSetup(), 'settings'));
+    const zsel = h('select', { class: 'dd', title: 'Zoom', 'aria-label': 'Zoom', onchange: () => { this.setZoom(+zsel.value / 100); } }, [50, 75, 90, 100, 125, 150, 200].map((v) => h('option', { value: v }, v + '%')));
+    zsel.value = '100'; this.zoomSel = zsel;
+    const viewRow = h('div', { class: 'toolbar fmt hidden' }, rbtn('Navigation', 'Show the headings of your document', () => this.toggleNav(), 'sidebar'), sep(), h('span', { class: 'plabel' }, 'Zoom'), zsel, rbtn('Fit width', 'Fit the page to the window', () => this.fitWidth(), 'fit'), sep(), rbtn('Word count', 'Words, characters and pages', () => this.wordCountDialog()));
+    const tabs = [['Home', fmtRow], ['Insert', insertRow], ['Layout', layoutRow], ['View', viewRow]];
+    const ribtabs = h('div', { class: 'ribtabs', role: 'tablist' }, tabs.map(([name, row], i) => {
+      const b = h('button', { class: 'ribtab' + (i === 0 ? ' on' : ''), role: 'tab', 'aria-selected': String(i === 0), onclick: () => { tabs.forEach(([, r], j) => { r.classList.toggle('hidden', j !== i); }); [...ribtabs.children].forEach((x, j) => { x.classList.toggle('on', j === i); x.setAttribute('aria-selected', String(j === i)); }); } }, name);
+      return b;
+    }));
+    this.navList = h('div', { class: 'docnav-list' });
+    this.navEl = h('div', { class: 'docnav hidden' }, h('div', { class: 'docnav-h' }, 'Navigation', h('button', { class: 'btn sm', onclick: () => this.toggleNav(false) }, 'Close')), this.navList);
+    this.refreshNavSoon = debounce(() => this.refreshNav(), 300);
+    this.mainRow = h('div', { class: 'doc-main' }, this.navEl, this.scrollEl);
+    this.el = h('div', { class: 'tabview doc-tab' }, fileRow, ribtabs, fmtRow, insertRow, layoutRow, viewRow, tableRow, this.findBar, this.mainRow, this.status);
 
     // events
     this.editor.addEventListener('input', () => { this.version++; this.updateStatusSoon(); this.onChange(); this.hideImgBar(); });
@@ -340,6 +393,16 @@ export class DocTab {
   onEditorKey(e) {
     const ctrl = e.ctrlKey || e.metaKey;
     if (ctrl && e.key.toLowerCase() === 'k') { e.preventDefault(); this.insertLink(); return; }
+    if (ctrl && !e.altKey) {
+      const k = e.key.toLowerCase();
+      const map = { e: 'justifyCenter', l: 'justifyLeft', r: 'justifyRight', j: 'justifyFull' };
+      if (map[k] && !e.shiftKey) { e.preventDefault(); this.exec(map[k]); return; }
+      if (k === '=' && !e.shiftKey) { e.preventDefault(); this.exec('subscript'); return; }
+      if (k === '=' && e.shiftKey || k === '+') { e.preventDefault(); this.exec('superscript'); return; }
+      if (k === '1') { e.preventDefault(); this.setLineSpacing(1); return; }
+      if (k === '2') { e.preventDefault(); this.setLineSpacing(2); return; }
+      if (k === '5') { e.preventDefault(); this.setLineSpacing(1.5); return; }
+    }
     if (e.key === 'Tab') {
       e.preventDefault();
       const s = getSelection();
@@ -425,7 +488,7 @@ export class DocTab {
     this.exec('insertHTML', `<img src="${url}" width="${w}" height="${hh}" style="width:${w}px;height:${hh}px;" alt="">`);
   }
 
-  contentWidthPx() { return Math.round((PAGES[this.pageSize].w - this.marginMm * 2) * 3.7795); }
+  contentWidthPx() { return Math.round((this.pageDims().w - this.mg.l - this.mg.r) * 3.7795); }
 
   showImgBar(img) {
     this.hideImgBar();
@@ -464,45 +527,153 @@ export class DocTab {
 
   // ---------- page setup & zoom ----------
   applyPageSetup() {
-    const p = PAGES[this.pageSize];
-    this.el.style.setProperty('--pw', p.w + 'mm');
-    this.el.style.setProperty('--ph', p.h + 'mm');
-    this.el.style.setProperty('--m', this.marginMm + 'mm');
+    const d = this.pageDims(), set = (k, v) => this.el.style.setProperty(k, v);
+    set('--pw', d.w + 'mm'); set('--ph', d.h + 'mm');
+    set('--mt', this.mg.t + 'mm'); set('--mr', this.mg.r + 'mm'); set('--mb', this.mg.b + 'mm'); set('--ml', this.mg.l + 'mm');
+    if (this.layoutCtl) this.syncLayoutCtl();
     this.updateStatus();
+  }
+
+  // ---------- Word-style tools ----------
+  focusBand(band) { band.focus(); const r = document.createRange(); r.selectNodeContents(band); r.collapse(false); const sl = getSelection(); sl.removeAllRanges(); sl.addRange(r); band.scrollIntoView({ block: 'nearest' }); this.saveRange(); }
+  layoutChanged() { this.applyPageSetup(); this.version++; this.onChange(); }
+  syncLayoutCtl() {
+    const c = this.layoutCtl; if (!c) return;
+    c.lPaper.value = this.pageSize; c.lOri.value = this.orient; c.lFirst.checked = this.diffFirst; c.lNums.checked = this.pageNumbers;
+    const g = this.mg, same = Math.abs(g.t - g.b) < .05 && Math.abs(g.t - g.l) < .05 && Math.abs(g.t - g.r) < .05;
+    const hit = same && MARGINS.find((m) => Math.abs(m.mm - g.t) < .05);
+    c.lMar.value = hit ? String(hit.mm) : 'custom';
+  }
+  setZoom(z) { this.zoom = Math.min(2, Math.max(0.3, z)); this.zoomRange.value = String(Math.round(this.zoom * 100)); this.applyZoom(); }
+  fitWidth() { const w = this.scrollEl.clientWidth - 70; this.setZoom(w / (this.pageDims().w * 3.7795)); }
+
+  selectedBlocks() {
+    const s = getSelection(); this.restoreRange();
+    if (!s.rangeCount || !this.editor.contains(s.anchorNode)) return [];
+    const r = s.getRangeAt(0), sel = 'p,h1,h2,h3,h4,h5,h6,li,blockquote,pre';
+    const out = new Set();
+    const closest = (n) => { let e = n.nodeType === 3 ? n.parentElement : n; while (e && e !== this.editor) { if (e.matches(sel)) return e; e = e.parentElement; } return null; };
+    const a = closest(r.startContainer); if (a) out.add(a);
+    for (const el of this.editor.querySelectorAll(sel)) if (r.intersectsNode(el)) out.add(el);
+    return [...out].filter((el) => ![...out].some((o) => o !== el && el.contains(o)));
+  }
+  setLineSpacing(v) {
+    const blocks = this.selectedBlocks(); if (!blocks.length) { toast('Click in the text first', 'info'); return; }
+    blocks.forEach((b) => { b.style.lineHeight = String(v); });
+    this.afterEdit();
+  }
+  async paragraphDialog() {
+    const blocks = this.selectedBlocks(); if (!blocks.length) { toast('Click in the text first', 'info'); return; }
+    const b0 = blocks[0], cs = getComputedStyle(b0), fs = parseFloat(cs.fontSize) || 14;
+    const lh = parseFloat(cs.lineHeight); const ratio = Number.isFinite(lh) ? Math.round((lh / fs) * 100) / 100 : 1.15;
+    const pt = (px) => Math.round(parseFloat(px) * 0.75 * 10) / 10 || 0, cm = (px) => Math.round((parseFloat(px) / 37.795) * 100) / 100 || 0;
+    const num = (v, step = '1') => h('input', { type: 'number', class: 'field', step, value: String(v) });
+    const line = h('select', { class: 'field' }, SPACINGS.map((v) => h('option', { value: v }, v))); line.value = String(SPACINGS.reduce((a, c) => (Math.abs(c - ratio) < Math.abs(a - ratio) ? c : a), 1.15));
+    const bef = num(pt(cs.marginTop)), aft = num(pt(cs.marginBottom)), left = num(cm(cs.marginLeft), '0.1'), first = num(cm(cs.textIndent), '0.1');
+    const r = await modal({ title: 'Paragraph', body: [h('label', { class: 'lbl' }, 'Line spacing'), line, h('label', { class: 'lbl' }, 'Space before (pt)'), bef, h('label', { class: 'lbl' }, 'Space after (pt)'), aft, h('label', { class: 'lbl' }, 'Indent from the left (cm)'), left, h('label', { class: 'lbl' }, 'First line indent (cm, negative for hanging)'), first],
+      buttons: [{ label: 'Cancel', value: null }, { label: 'OK', value: true, primary: true }] });
+    if (r !== true) return;
+    blocks.forEach((b) => { b.style.lineHeight = line.value; b.style.marginTop = (+bef.value || 0) + 'pt'; b.style.marginBottom = (+aft.value || 0) + 'pt'; b.style.marginLeft = (+left.value || 0) + 'cm'; b.style.textIndent = (+first.value || 0) + 'cm'; });
+    this.afterEdit();
+  }
+  caseMenu(anchor) {
+    const items = [['UPPERCASE', (t) => t.toUpperCase()], ['lowercase', (t) => t.toLowerCase()], ['Capitalise Each Word', (t) => t.toLowerCase().replace(/(^|[\s(\-"'“‘])(\p{L})/gu, (_m, a, c) => a + c.toUpperCase())], ['Sentence case', (t) => t.toLowerCase().replace(/(^|[.!?]\s+)(\p{L})/gu, (_m, a, c) => a + c.toUpperCase())]];
+    popupMenu(anchor, items.map(([label, fn]) => ({ label, onclick: () => this.changeCase(fn) })));
+  }
+  changeCase(fn) {
+    this.restoreRange();
+    const s = getSelection(); if (!s.rangeCount || s.isCollapsed) { toast('Select some text first', 'info'); return; }
+    const r = s.getRangeAt(0), w = document.createTreeWalker(this.editor, NodeFilter.SHOW_TEXT);
+    const nodes = []; for (let n = w.nextNode(); n; n = w.nextNode()) if (r.intersectsNode(n)) nodes.push(n);
+    nodes.forEach((n) => {
+      const a = n === r.startContainer ? r.startOffset : 0, b = n === r.endContainer ? r.endOffset : n.nodeValue.length;
+      const v = n.nodeValue; n.nodeValue = v.slice(0, a) + fn(v.slice(a, b)) + v.slice(b);
+    });
+    this.afterEdit();
+  }
+  insertChecklist() { this.exec('insertHTML', '☐&nbsp;'); }
+  dateMenu(anchor) {
+    const d = new Date(), f = (o) => d.toLocaleDateString('en-GB', o);
+    const opts = [f({ day: 'numeric', month: 'long', year: 'numeric' }), f({ weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }), f({ day: '2-digit', month: '2-digit', year: 'numeric' }), d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }), f({ day: 'numeric', month: 'long', year: 'numeric' }) + ', ' + d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })];
+    popupMenu(anchor, opts.map((t) => ({ label: t, onclick: () => this.exec('insertText', t) })));
+  }
+  symbolPanel(anchor) {
+    document.querySelectorAll('.popmenu').forEach((m) => m.remove());
+    const r = anchor.getBoundingClientRect();
+    const grid = h('div', { class: 'popmenu symgrid', style: { left: Math.min(r.left, window.innerWidth - 330) + 'px', top: r.bottom + 4 + 'px' } },
+      SYMBOLS.map((ch) => { const b = h('button', { class: 'sym', title: ch, onclick: () => { close(); this.exec('insertText', ch); } }, ch); b.addEventListener('mousedown', (e) => e.preventDefault()); return b; }));
+    const close = () => { grid.remove(); document.removeEventListener('pointerdown', onDoc, true); };
+    const onDoc = (e) => { if (!grid.contains(e.target)) close(); };
+    document.addEventListener('pointerdown', onDoc, true); document.body.append(grid);
+  }
+  insertTOC() {
+    const hs = [...this.editor.querySelectorAll('h1,h2,h3')].filter((x) => !x.closest('.toc') && (x.textContent || '').trim());
+    if (!hs.length) { toast('Give some lines a Heading 1, 2 or 3 style first, then insert the contents.', 'info', 5000); return; }
+    const html = `<div class="toc"><p style="font-weight:700;font-size:16pt;margin:0 0 6pt">Contents</p>${hs.map((x) => `<p style="margin:0 0 3pt ${(+x.tagName[1] - 1) * 18}pt">${escapeHtml(x.textContent.trim())}</p>`).join('')}</div><p><br></p>`;
+    const old = this.editor.querySelector('.toc');
+    if (old) { old.outerHTML = html; this.afterEdit(); toast('Contents updated', 'success'); } else this.exec('insertHTML', html);
+  }
+  toggleNav(on) {
+    this.navOpen = on === undefined ? !this.navOpen : !!on;
+    this.navEl.classList.toggle('hidden', !this.navOpen);
+    if (this.navOpen) this.refreshNav();
+  }
+  refreshNav() {
+    if (!this.navOpen) return;
+    const hs = [...this.editor.querySelectorAll('h1,h2,h3,h4,h5,h6')].filter((x) => (x.textContent || '').trim() && !x.closest('.toc'));
+    this.navList.innerHTML = '';
+    if (!hs.length) { this.navList.append(h('p', { class: 'muted small' }, 'Headings you add (Heading 1, 2, 3…) appear here. Click one to jump to it.')); return; }
+    hs.forEach((x) => this.navList.append(h('button', { class: 'navitem', style: { paddingLeft: 8 + (+x.tagName[1] - 1) * 14 + 'px' }, onclick: () => { x.scrollIntoView({ block: 'start', behavior: 'smooth' }); const r = document.createRange(); r.setStart(x, 0); r.collapse(true); const sl = getSelection(); sl.removeAllRanges(); sl.addRange(r); this.editor.focus(); this.saveRange(); } }, x.textContent.trim().slice(0, 80))));
+  }
+  async wordCountDialog() {
+    const st = this.stats();
+    const row = (l, v) => h('div', { class: 'wcrow' }, h('span', {}, l), h('b', {}, String(v)));
+    await modal({ title: 'Word count', body: [row('Pages (approx.)', st.pages), row('Words', st.words.toLocaleString()), row('Characters (with spaces)', st.chars.toLocaleString()), row('Characters (no spaces)', st.charsNoSpaces.toLocaleString()), row('Paragraphs', st.paras), row('Reading time', `about ${st.minutes} min`)], buttons: [{ label: 'Close', value: true, primary: true }], width: 380 });
   }
 
   applyZoom() {
     this.paperWrap.style.zoom = this.zoom;
     this.zoomLabel.textContent = Math.round(this.zoom * 100) + '%';
+    if (this.zoomSel) { const v = String(Math.round(this.zoom * 100)); if (![...this.zoomSel.options].some((o) => o.value === v)) this.zoomSel.append(h('option', { value: v }, v + '%')); this.zoomSel.value = v; }
   }
 
   async pageSetup() {
-    const size = h('select', { class: 'field' }, Object.keys(PAGES).map((k) => h('option', { value: k }, k === 'A4' ? 'A4 (210 × 297 mm)' : 'US Letter (8.5 × 11 in)')));
-    size.value = this.pageSize;
-    const marg = h('select', { class: 'field' }, MARGINS.map((m) => h('option', { value: m.mm }, m.label)));
-    marg.value = String(MARGINS.find((m) => Math.abs(m.mm - this.marginMm) < 0.05)?.mm ?? 25.4);
+    const size = h('select', { class: 'field' }, Object.keys(PAGES).map((k) => h('option', { value: k }, PAGE_NAMES[k]))); size.value = this.pageSize;
+    const orient = h('select', { class: 'field' }, [['portrait', 'Portrait'], ['landscape', 'Landscape']].map(([v, l]) => h('option', { value: v }, l))); orient.value = this.orient;
+    const num = (mm) => h('input', { type: 'number', class: 'field', step: '0.1', min: '0', max: '15', value: (mm / 10).toFixed(2).replace(/\.?0+$/, '') });
+    const mt = num(this.mg.t), mb = num(this.mg.b), ml = num(this.mg.l), mr = num(this.mg.r);
+    const preset = h('select', { class: 'field' }, [['', 'Choose a preset…'], ...MARGINS.map((m) => [String(m.mm), m.label])].map(([v, l]) => h('option', { value: v }, l)));
+    preset.onchange = () => { if (!preset.value) return; const v = (+preset.value / 10).toString(); mt.value = mb.value = ml.value = mr.value = v; };
     const nums = h('input', { type: 'checkbox' }); nums.checked = this.pageNumbers;
     const first = h('input', { type: 'checkbox' }); first.checked = this.diffFirst;
+    const grid = h('div', { class: 'mgrid' }, h('label', {}, 'Top (cm)', mt), h('label', {}, 'Bottom (cm)', mb), h('label', {}, 'Left (cm)', ml), h('label', {}, 'Right (cm)', mr));
     const r = await modal({
       title: 'Page setup',
-      body: [h('label', { class: 'lbl' }, 'Paper size'), size, h('label', { class: 'lbl' }, 'Margins'), marg,
+      body: [h('label', { class: 'lbl' }, 'Paper size'), size, h('label', { class: 'lbl' }, 'Orientation'), orient, h('label', { class: 'lbl' }, 'Margins'), preset, grid,
         h('label', { class: 'chk', style: { marginTop: '12px' } }, nums, 'Show page numbers in PDF and Word files (when there is no footer)'),
         h('label', { class: 'chk', style: { marginTop: '8px' } }, first, 'Different header and footer on the first page')],
       buttons: [{ label: 'Cancel', value: null }, { label: 'Apply', value: true, primary: true }]
     });
     if (r !== true) return;
-    this.pageSize = size.value; this.marginMm = parseFloat(marg.value); this.pageNumbers = nums.checked; this.diffFirst = first.checked;
+    const cm = (el, d) => { const v = parseFloat(el.value); return Number.isFinite(v) ? Math.min(150, Math.max(0, v * 10)) : d; };
+    this.pageSize = size.value; this.orient = orient.value;
+    this.mg = { t: cm(mt, 25.4), b: cm(mb, 25.4), l: cm(ml, 25.4), r: cm(mr, 25.4) };
+    this.pageNumbers = nums.checked; this.diffFirst = first.checked;
     this.refreshBands(); this.applyPageSetup(); this.version++; this.onChange();
   }
 
-  updateStatus() {
-    const text = this.editor.innerText || '';
+  stats() {
+    const text = (this.editor.innerText || '').replace(/\u200b/g, '');
     const words = (text.trim().match(/\S+/g) || []).length;
-    const chars = text.replace(/\n/g, '').length;
-    const p = PAGES[this.pageSize];
-    const contentPx = (p.h - this.marginMm * 2) * 3.7795;
-    const pages = Math.max(1, Math.ceil((this.editor.scrollHeight - this.marginMm * 3.7795 * 2) / contentPx - 0.02));
-    this.wordsEl.textContent = `${words.toLocaleString()} word${words === 1 ? '' : 's'} · ${chars.toLocaleString()} characters · about ${pages} page${pages === 1 ? '' : 's'}`;
+    const d = this.pageDims(), contentPx = (d.h - this.mg.t - this.mg.b) * 3.7795;
+    const pages = Math.max(1, Math.ceil((this.editor.scrollHeight - (this.mg.t + this.mg.b) * 3.7795) / contentPx - 0.02));
+    const paras = [...this.editor.querySelectorAll('p,h1,h2,h3,h4,h5,h6,li,blockquote,pre')].filter((n) => (n.textContent || '').trim()).length;
+    return { words, chars: text.replace(/\n/g, '').length, charsNoSpaces: text.replace(/\s/g, '').length, paras, pages, minutes: Math.max(1, Math.round(words / 230)) };
+  }
+  updateStatus() {
+    const st = this.stats();
+    this.wordsEl.textContent = `${st.words.toLocaleString()} word${st.words === 1 ? '' : 's'} · ${st.chars.toLocaleString()} characters · about ${st.pages} page${st.pages === 1 ? '' : 's'}`;
+    if (this.navOpen) this.refreshNavSoon();
   }
 
   // ---------- find & replace ----------
@@ -596,10 +767,10 @@ export class DocTab {
 
   async serialize(fmt) {
     const html = this.cleanHtml();
-    const common = { title: stripExt(this.name), pageSize: this.pageSize, margins: this.marginMm, pageNumbers: this.pageNumbers, hf: this.hfPayload() };
+    const common = { title: stripExt(this.name), pageSize: this.pageSize, margins: { ...this.mg }, orientation: this.orient, pageNumbers: this.pageNumbers, hf: this.hfPayload() };
     if (fmt === 'docx') return await window.folio.exportDocx({ ...common, html: `<!DOCTYPE html><html><head><meta charset="UTF-8"></head><body>${html}</body></html>` });
     if (fmt === 'pdf') return await window.folio.exportPdf({ ...common, html });
-    if (fmt === 'rtf') return new TextEncoder().encode(htmlToRtf(this.editor, { pageSize: this.pageSize, marginMm: this.marginMm, title: common.title }));
+    if (fmt === 'rtf') return new TextEncoder().encode(htmlToRtf(this.editor, { pageSize: this.pageSize, orientation: this.orient, margins: this.mg, title: common.title }));
     if (fmt === 'html') return new TextEncoder().encode(this.fullHtml());
     if (fmt === 'txt') return new TextEncoder().encode('﻿' + (this.editor.innerText || '').replace(/\r?\n/g, '\r\n'));
     throw new Error('Unknown format');
@@ -674,8 +845,12 @@ export class DocTab {
   }
 
   async print() {
-    try { await window.folio.printDoc({ html: this.cleanHtml(), pageSize: this.pageSize, margins: this.marginMm, title: stripExt(this.name), hf: this.hfPayload() }); }
-    catch (e) { toast('Could not print: ' + e.message, 'error'); }
+    try {
+      await printDialog({
+        title: 'Print: ' + stripExt(this.name), canLayout: true, orientation: this.orient, paper: this.pageSize,
+        getPdf: async ({ orientation, paper }) => window.folio.exportPdf({ title: stripExt(this.name), pageSize: paper, orientation, margins: { ...this.mg }, pageNumbers: this.pageNumbers, hf: this.hfPayload(), html: this.cleanHtml() })
+      });
+    } catch (e) { toast('Could not print: ' + e.message, 'error'); }
   }
 
   snapshot() { return this.dirty ? { name: this.name, html: this.cleanHtml() } : null; }

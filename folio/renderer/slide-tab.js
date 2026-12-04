@@ -1,4 +1,5 @@
 // Presentation tab: build slides with text, shapes and pictures. Saves .pptx and PDF, opens .pptx, full-screen present mode.
+import { printDialog } from './print-dialog.js';
 import { h, toast, modal, uid, baseName, stripExt, escapeHtml, bytesToDataUrl, confirmBox } from './util.js';
 import { icon } from './icons.js';
 import { popupMenu } from './doc-tab.js';
@@ -565,7 +566,7 @@ export class SlideTab {
       toast(`Saved ${baseName(p)}`, 'success'); return true;
     } catch (e) { console.error(e); toast('Could not save: ' + (e.message || e), 'error', 6000); return false; }
   }
-  async print() { try { await window.folio.printHtml({ html: this.pagesHtml().replace(`@page{size:${W}px ${H}px;margin:0}`, '@page{size:landscape;margin:0}') }); } catch (e) { toast('Could not print: ' + e.message, 'error'); } }
+  async print() { try { await printDialog({ title: 'Print: ' + (this.name || 'Slides'), canLayout: false, orientation: 'landscape', getPdf: async () => window.folio.htmlToPdf({ html: this.pagesHtml(), width: W, height: H }) }); } catch (e) { toast('Could not print: ' + e.message, 'error'); } }
 
   // ---------- lifecycle ----------
   snapshot() { return null; }

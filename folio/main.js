@@ -120,14 +120,18 @@ async function readForRenderer(p) {
     const ext = path.extname(p).toLowerCase();
     if (ext === '.docx') {
       const mammoth = require('mammoth');
-      const result = await mammoth.convertToHtml({ path: p }, {
-        styleMap: [
-          "p[style-name='Title'] => h1.title:fresh",
-          "p[style-name='Subtitle'] => p.subtitle:fresh"
-        ]
-      });
+      const baseMap = ["p[style-name='Title'] => h1.title:fresh", "p[style-name='Subtitle'] => p.subtitle:fresh"];
+      // Pass 1: find which alignments are used, so each can be mapped to a class (mammoth drops alignment otherwise)
+      const AL = { center: 'center', right: 'right', end: 'right', both: 'justify', distribute: 'justify' };
+      const base = (n) => { const m = /^heading (\d)$/i.exec(n || ''); return m ? 'h' + m[1] : /^title$/i.test(n || '') ? 'h1.title' : /^subtitle$/i.test(n || '') ? 'p.subtitle' : 'p'; };
+      const combos = new Set();
+      const tag = (para) => { if (para.numbering || !AL[para.alignment]) return para; const name = (para.styleName || 'Normal') + '||' + AL[para.alignment]; combos.add(name); return { ...para, styleName: name }; };
+      const xf = mammoth.transforms.paragraph(tag);
+      await mammoth.convertToHtml({ path: p }, { styleMap: baseMap, transformDocument: xf });
+      const maps = [...combos].map((name) => { const [st, al] = name.split('||'); const b = base(st === 'Normal' ? '' : st); const [tg, cls] = b.split('.'); return `p[style-name='${name.replace(/'/g, "\\'")}'] => ${tg}.${cls ? cls + '.' : ''}al-${al}:fresh`; });
+      const result = await mammoth.convertToHtml({ path: p }, { styleMap: [...maps, ...baseMap], transformDocument: xf });
       const hf = await require('./lib/docx-hf').readHeaderFooter(p);
-      return { kind, path: p, name, format: 'docx', html: result.value, headerHtml: hf.headerHtml || '', footerHtml: hf.footerHtml || '', firstHeaderHtml: hf.firstHeaderHtml || '', firstFooterHtml: hf.firstFooterHtml || '', differentFirstPage: !!hf.differentFirstPage };
+      return { kind, path: p, name, format: 'docx', html: result.value, page: hf.page || null, headerHtml: hf.headerHtml || '', footerHtml: hf.footerHtml || '', firstHeaderHtml: hf.firstHeaderHtml || '', firstFooterHtml: hf.firstFooterHtml || '', differentFirstPage: !!hf.differentFirstPage };
     }
     const text = await fs.promises.readFile(p, 'utf8');
     if (ext === '.html' || ext === '.htm') return { kind, path: p, name, format: 'html', html: text };
@@ -352,39 +356,44 @@ ipcMain.handle('shell:show', async (_e, p) => { shell.showItemInFolder(p); });
 
 // Word-processor exports
 // `hf` is what the editor sends for headers and footers: { header, footer, firstHeader, firstFooter, diffFirst } (see lib/hf-write.js)
+const PAPER = { A4: [11906, 16838, 210, 297], A3: [16838, 23811, 297, 420], A5: [8391, 11906, 148, 210], Letter: [12240, 15840, 215.9, 279.4], Legal: [12240, 20160, 215.9, 355.6] };
+const mgOf = (m) => (typeof m === 'number' ? { t: m, r: m, b: m, l: m } : { t: +m.t, r: +m.r, b: +m.b, l: +m.l });
 const hfWithAuto = (hf, pageNumbers, hw) => {
   const set = { header: hf && hf.header, footer: hf && hf.footer, firstHeader: hf && hf.firstHeader, firstFooter: hf && hf.firstFooter, diffFirst: !!(hf && hf.diffFirst) };
   if (pageNumbers && hw.isEmptyModel(set.footer)) set.footer = { paras: [{ align: 'center', cells: [[{ f: 'page' }, { t: ' / ' }, { f: 'pages' }]] }] };
   return set;
 };
 
-ipcMain.handle('doc:export-docx', async (_e, { html, title, pageSize, margins, pageNumbers, hf }) => {
+ipcMain.handle('doc:export-docx', async (_e, { html, title, pageSize, orientation, margins, pageNumbers, hf }) => {
   const hw = require('./lib/hf-write');
   const HTMLtoDOCX = require('html-to-docx');
   const mm = (v) => Math.round((v / 25.4) * 1440); // mm -> twips
-  const pageW = pageSize === 'Letter' ? 12240 : 11906;
+  const [pw, ph] = PAPER[pageSize] || PAPER.A4;
+  const land = orientation === 'landscape';
+  const mg = mgOf(margins);
   const opts = {
     title: title || 'Document',
-    orientation: 'portrait',
-    pageSize: pageSize === 'Letter' ? { width: 12240, height: 15840 } : { width: 11906, height: 16838 },
-    margins: { top: mm(margins), right: mm(margins), bottom: mm(margins), left: mm(margins), header: 720, footer: 720, gutter: 0 },
+    orientation: land ? 'landscape' : 'portrait',
+    pageSize: { width: pw, height: ph }, // library swaps for landscape itself
+    margins: { top: mm(mg.t), right: mm(mg.r), bottom: mm(mg.b), left: mm(mg.l), header: 720, footer: 720, gutter: 0 },
     font: 'Calibri',
     fontSize: 22,
     table: { row: { cantSplit: true } }
   };
+  // sub/superscript spans -> real <sub>/<sup> so Word gets proper vertical alignment
+  html = String(html).replace(/<span([^>]*?)style="([^"]*?)vertical-align:\s*(sub|super)\s*;?([^"]*)"([^>]*)>([\s\S]*?)<\/span>/gi, (_m, a, s1, k, s2, b, inner) => { const t = k.toLowerCase() === 'sub' ? 'sub' : 'sup'; return `<${t}>${inner}</${t}>`; });
   const out = await HTMLtoDOCX(html, null, opts, null);
   let buf = Buffer.isBuffer(out) ? out : Buffer.from(await out.arrayBuffer());
-  buf = await hw.inject(buf, hfWithAuto(hf, pageNumbers, hw), pageW - 2 * mm(margins));
+  buf = await hw.inject(buf, hfWithAuto(hf, pageNumbers, hw), (land ? ph : pw) - mm(mg.l) - mm(mg.r));
   return new Uint8Array(buf);
 });
 
-ipcMain.handle('doc:export-pdf', async (_e, { html, pageSize, margins, pageNumbers, title, hf }) => {
+ipcMain.handle('doc:export-pdf', async (_e, { html, pageSize, orientation, margins, pageNumbers, title, hf }) => {
   const hw = require('./lib/hf-write');
   const set = hfWithAuto(hf, false, hw);
-  const useBoxes = hw.hasAny(set, pageNumbers);
   const win = new BrowserWindow({ show: false, webPreferences: { sandbox: true, javascript: false } });
   try {
-    const pageRule = useBoxes ? hw.pageCss({ pageSize, marginMm: margins, set, pageNumbers }) : `@page { size: ${pageSize === 'Letter' ? 'Letter' : 'A4'}; margin: 0; }`;
+    const pageRule = hw.pageCss({ pageSize, orientation, margins: mgOf(margins), set, pageNumbers });
     const page = `<!doctype html><html><head><meta charset="utf-8"><title>${(title || '').replace(/</g, '')}</title>
 <style>
   ${pageRule}
@@ -393,37 +402,21 @@ ipcMain.handle('doc:export-pdf', async (_e, { html, pageSize, margins, pageNumbe
   ${require('./renderer/doc-css.js')}
 </style></head><body><div class="doc">${html}</div></body></html>`;
     await win.loadURL('data:text/html;charset=utf-8;base64,' + Buffer.from(page, 'utf8').toString('base64'));
-    const inch = margins / 25.4;
-    const data = await win.webContents.printToPDF(useBoxes
-      ? { pageSize: pageSize === 'Letter' ? 'Letter' : 'A4', printBackground: true, preferCSSPageSize: true }
-      : { pageSize: pageSize === 'Letter' ? 'Letter' : 'A4', printBackground: true, margins: { top: inch, bottom: inch, left: inch, right: inch }, preferCSSPageSize: false });
+    const data = await win.webContents.printToPDF({ printBackground: true, preferCSSPageSize: true });
     return new Uint8Array(data);
   } finally {
     win.destroy();
   }
 });
 
-ipcMain.handle('doc:print', async (_e, { html, pageSize, margins, title, hf }) => {
-  const hw = require('./lib/hf-write');
-  const set = hfWithAuto(hf, false, hw);
-  const win = new BrowserWindow({ show: false, webPreferences: { sandbox: true, javascript: false } });
-  try {
-    const pageRule = hw.hasAny(set, false) ? hw.pageCss({ pageSize, marginMm: margins, set, pageNumbers: false }) : `@page { size: ${pageSize === 'Letter' ? 'Letter' : 'A4'}; margin: ${margins}mm; }`;
-    const page = `<!doctype html><html><head><meta charset="utf-8"><title>${(title || '').replace(/</g, '')}</title>
-<style>${pageRule}
-html,body{margin:0;padding:0;background:#fff;} body{font-family:Calibri,'Segoe UI',Arial,sans-serif;font-size:11pt;line-height:1.35;}
-${require('./renderer/doc-css.js')}</style></head><body><div class="doc">${html}</div></body></html>`;
-    await win.loadURL('data:text/html;charset=utf-8;base64,' + Buffer.from(page, 'utf8').toString('base64'));
-    return await new Promise((resolve) => {
-      win.webContents.print({ silent: false, printBackground: true }, (success, reason) => resolve({ success, reason }));
-    });
-  } finally {
-    setTimeout(() => { try { win.destroy(); } catch {} }, 500);
-  }
+// Printers the PC knows about (for the Folio print window)
+ipcMain.handle('print:printers', async () => {
+  try { return (await mainWindow.webContents.getPrintersAsync()).map((p) => ({ name: p.name, label: p.displayName || p.name, isDefault: !!p.isDefault })); } catch { return []; }
 });
 
-// Print a set of already-rendered page images (used for PDF printing)
-ipcMain.handle('pdf:print-images', async (_e, { images }) => {
+// Print page images that the Folio print window already showed in its preview, with the chosen options.
+ipcMain.handle('pdf:print-images', async (_e, { images, options }) => {
+  const o = options || {};
   const win = new BrowserWindow({ show: false, webPreferences: { sandbox: true, javascript: false } });
   try {
     const body = images.map((src) => `<div class="p"><img src="${src}"></div>`).join('');
@@ -433,11 +426,15 @@ ipcMain.handle('pdf:print-images', async (_e, { images }) => {
       .p:last-child{page-break-after:auto;} img{max-width:100%;max-height:100%;object-fit:contain;}
     </style></head><body>${body}</body></html>`;
     await win.loadURL('data:text/html;charset=utf-8;base64,' + Buffer.from(page, 'utf8').toString('base64'));
+    const opts = { silent: !!o.silent, printBackground: true, color: o.color !== false, copies: Math.max(1, Math.min(99, o.copies | 0 || 1)), landscape: !!o.landscape };
+    if (o.deviceName) opts.deviceName = o.deviceName;
+    if (['simplex', 'shortEdge', 'longEdge'].includes(o.duplex)) opts.duplexMode = o.duplex;
+    if (o.paper && ['A3', 'A4', 'A5', 'Legal', 'Letter', 'Tabloid'].includes(o.paper)) opts.pageSize = o.paper;
     return await new Promise((resolve) => {
-      win.webContents.print({ silent: false, printBackground: true }, (success, reason) => resolve({ success, reason }));
+      win.webContents.print(opts, (success, reason) => resolve({ success, reason }));
     });
   } finally {
-    setTimeout(() => { try { win.destroy(); } catch {} }, 800);
+    setTimeout(() => { try { win.destroy(); } catch {} }, 1500);
   }
 });
 

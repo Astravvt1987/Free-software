@@ -1,4 +1,5 @@
 // Spreadsheet tab: a grid with formulas that opens and saves .xlsx and .csv, and exports PDF.
+import { printDialog } from './print-dialog.js';
 import { h, toast, modal, promptText, uid, baseName, stripExt, escapeHtml, confirmBox } from './util.js';
 import { icon } from './icons.js';
 import { popupMenu } from './doc-tab.js';
@@ -844,7 +845,7 @@ export class SheetTab {
     } catch (e) { console.error(e); toast('Could not save: ' + (e.message || e), 'error', 6000); return false; }
   }
   async print() {
-    try { await window.folio.printHtml({ html: this.toHtml(true).html }); } catch (e) { toast('Could not print: ' + e.message, 'error'); }
+    try { const { html, wide } = this.toHtml(true); await printDialog({ title: 'Print: ' + (this.name || 'Sheet'), canLayout: true, orientation: wide ? 'landscape' : 'portrait', getPdf: async ({ orientation }) => window.folio.htmlToPdf({ html, landscape: orientation === 'landscape' }) }); } catch (e) { toast('Could not print: ' + e.message, 'error'); }
   }
 
   // ---------- lifecycle ----------

@@ -141,13 +141,11 @@ function boxRules(headerModel, footerModel, autoNumbers) {
   else add('bottom', footerModel);
   return out.join('');
 }
-function pageCss({ pageSize, marginMm, set, pageNumbers }) {
-  const size = pageSize === 'Letter' ? 'Letter' : 'A4';
-  let css = `@page{size:${size};margin:${marginMm}mm;${boxRules(set.header, set.footer, pageNumbers)}}`;
-  if (set.diffFirst) {
-    const fh = set.firstHeader, ff = set.firstFooter;
-    css += `@page :first{${boxRules(fh, ff, false)}}`;
-  }
+function pageCss({ pageSize, orientation, margins, set, pageNumbers }) {
+  const size = ['A3', 'A4', 'A5', 'Letter', 'Legal'].includes(pageSize) ? pageSize : 'A4';
+  const m = margins || { t: 25.4, r: 25.4, b: 25.4, l: 25.4 };
+  let css = `@page{size:${size} ${orientation === 'landscape' ? 'landscape' : 'portrait'};margin:${m.t}mm ${m.r}mm ${m.b}mm ${m.l}mm;${boxRules(set.header, set.footer, pageNumbers)}}`;
+  if (set.diffFirst) css += `@page :first{${boxRules(set.firstHeader, set.firstFooter, false)}}`;
   return css;
 }
 const hasAny = (set, pageNumbers) => !!pageNumbers || !isEmptyModel(set.header) || !isEmptyModel(set.footer) || (set.diffFirst && (!isEmptyModel(set.firstHeader) || !isEmptyModel(set.firstFooter)));
