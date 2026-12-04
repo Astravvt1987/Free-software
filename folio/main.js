@@ -417,6 +417,7 @@ ipcMain.handle('print:printers', async () => {
 // Print page images that the Folio print window already showed in its preview, with the chosen options.
 ipcMain.handle('pdf:print-images', async (_e, { images, options }) => {
   const o = options || {};
+  let tmpFile = null;
   const win = new BrowserWindow({ show: false, webPreferences: { sandbox: true, javascript: false } });
   try {
     const body = images.map((src) => `<div class="p"><img src="${src}"></div>`).join('');
@@ -425,16 +426,21 @@ ipcMain.handle('pdf:print-images', async (_e, { images, options }) => {
       .p{page-break-after:always;width:100%;height:100vh;display:flex;align-items:center;justify-content:center;overflow:hidden;}
       .p:last-child{page-break-after:auto;} img{max-width:100%;max-height:100%;object-fit:contain;}
     </style></head><body>${body}</body></html>`;
-    await win.loadURL('data:text/html;charset=utf-8;base64,' + Buffer.from(page, 'utf8').toString('base64'));
+    // a temp file, not a data: URL (Chromium refuses data URLs over ~2 MB, which multi-page jobs exceed)
+    tmpFile = path.join(app.getPath('temp'), 'folio-print-' + Date.now() + '.html');
+    fs.writeFileSync(tmpFile, page, 'utf8');
+    await win.loadFile(tmpFile);
     const opts = { silent: !!o.silent, printBackground: true, color: o.color !== false, copies: Math.max(1, Math.min(99, o.copies | 0 || 1)), landscape: !!o.landscape };
     if (o.deviceName) opts.deviceName = o.deviceName;
     if (['simplex', 'shortEdge', 'longEdge'].includes(o.duplex)) opts.duplexMode = o.duplex;
     if (o.paper && ['A3', 'A4', 'A5', 'Legal', 'Letter', 'Tabloid'].includes(o.paper)) opts.pageSize = o.paper;
     return await new Promise((resolve) => {
-      win.webContents.print(opts, (success, reason) => resolve({ success, reason }));
+      try { win.webContents.print(opts, (success, reason) => resolve({ success, reason })); } catch (e) { resolve({ success: false, reason: e.message }); }
     });
+  } catch (e) {
+    return { success: false, reason: e.message };
   } finally {
-    setTimeout(() => { try { win.destroy(); } catch {} }, 1500);
+    setTimeout(() => { try { win.destroy(); } catch {} if (tmpFile) try { fs.unlinkSync(tmpFile); } catch {} }, 5000);
   }
 });
 

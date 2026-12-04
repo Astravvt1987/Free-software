@@ -1,7 +1,7 @@
 {
   "name": "folio",
   "productName": "Folio",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "Free PDF reader and editor, document writer, spreadsheet and presentation maker for Windows",
   "main": "main.js",
   "author": "Folio",
