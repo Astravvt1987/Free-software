@@ -46,7 +46,7 @@ export function popupMenu(anchor, items) {
 document.execCommand('defaultParagraphSeparator', false, 'p');
 
 export class DocTab {
-  constructor({ name, path = null, format = null, html = '' }) {
+  constructor({ name, path = null, format = null, html = '', headerHtml = '', footerHtml = '' }) {
     this.type = 'doc';
     this.id = uid();
     this.name = name || 'Untitled document.docx';
@@ -67,6 +67,9 @@ export class DocTab {
       if (t.children.length === 1 && t.firstElementChild.classList.contains('doc')) clean = t.firstElementChild.innerHTML;
     }
     this.editor.innerHTML = clean || '<p><br></p>';
+    this.hdr.innerHTML = headerHtml ? sanitizeHtml(headerHtml) : '';
+    this.ftr.innerHTML = footerHtml ? sanitizeHtml(footerHtml) : '';
+    this.refreshBands();
     this.applyPageSetup();
     this.updateStatus();
   }
@@ -154,7 +157,16 @@ export class DocTab {
 
     // editor
     this.editor = h('div', { class: 'paper doc', contenteditable: 'true', spellcheck: 'true', role: 'textbox', 'aria-multiline': 'true', 'aria-label': 'Document' });
-    this.paperWrap = h('div', { class: 'paper-wrap' }, this.editor);
+    const mkBand = (kind, label) => {
+      const body = h('div', { class: 'hf-body doc', contenteditable: 'true', spellcheck: 'true', role: 'textbox', 'aria-multiline': 'true', 'aria-label': label, 'data-ph': `Click to add a ${kind}` });
+      const cap = h('div', { class: 'hf-cap', contenteditable: 'false' }, h('span', {}, `${label} (repeats on every page when saved as Word or PDF)`), h('span', { class: 'spacer' }),
+        h('button', { class: 'btn sm', title: 'Insert the page number', onmousedown: (e) => e.preventDefault(), onclick: () => this.insertField(body, 'page') }, '+ Page number'),
+        h('button', { class: 'btn sm', title: 'Insert the total number of pages', onmousedown: (e) => e.preventDefault(), onclick: () => this.insertField(body, 'pages') }, '+ Page count'));
+      return { wrap: h('div', { class: 'hf hf-' + kind }, cap, body), body };
+    };
+    const hb = mkBand('header', 'Header'), fb = mkBand('footer', 'Footer');
+    this.hdr = hb.body; this.ftr = fb.body;
+    this.paperWrap = h('div', { class: 'paper-wrap' }, hb.wrap, this.editor, fb.wrap);
     this.scrollEl = h('div', { class: 'doc-scroll' }, this.paperWrap);
     this.imgBar = h('div', { class: 'imgbar hidden' },
       [['25%', 0.25], ['50%', 0.5], ['75%', 0.75], ['100%', 1]].map(([l, f]) => h('button', { class: 'btn sm', onclick: () => this.sizeImage(f) }, l)),
@@ -175,6 +187,11 @@ export class DocTab {
     this.editor.addEventListener('paste', (e) => this.onPaste(e));
     this.editor.addEventListener('click', (e) => { if (e.target.tagName === 'IMG') this.showImgBar(e.target); else this.hideImgBar(); });
     this.editor.addEventListener('blur', () => this.saveRange());
+    for (const band of [this.hdr, this.ftr]) {
+      band.addEventListener('input', () => { this.refreshBands(); this.version++; this.onChange(); });
+      band.addEventListener('blur', () => this.saveRange());
+      band.addEventListener('paste', (e) => { e.preventDefault(); const t = (e.clipboardData || window.clipboardData).getData('text/plain'); document.execCommand('insertText', false, t); });
+    }
     this.scrollEl.addEventListener('pointerdown', (e) => {
       // clicking the grey area focuses the editor
       if (e.target === this.scrollEl || e.target === this.paperWrap) { e.preventDefault(); this.editor.focus(); }
@@ -186,19 +203,38 @@ export class DocTab {
   }
 
   // ---------- selection helpers ----------
+  // the part of the page the cursor is in: the body, the header or the footer
+  regionOf(node) { return [this.hdr, this.ftr].find((b) => b.contains(node)) || (this.editor.contains(node) ? this.editor : null); }
   saveRange() {
     const s = getSelection();
-    if (s.rangeCount && this.editor.contains(s.anchorNode)) this.range = s.getRangeAt(0).cloneRange();
+    const r = s.rangeCount ? this.regionOf(s.anchorNode) : null;
+    if (r) { this.range = s.getRangeAt(0).cloneRange(); this.region = r; }
   }
   restoreRange() {
     const s = getSelection();
-    if (this.range && !(s.rangeCount && this.editor.contains(s.anchorNode))) { s.removeAllRanges(); s.addRange(this.range); }
+    if (this.range && !(s.rangeCount && this.regionOf(s.anchorNode))) { s.removeAllRanges(); s.addRange(this.range); }
+  }
+  refreshBands() {
+    for (const b of [this.hdr, this.ftr]) b.classList.toggle('empty', !(b.textContent || '').trim() && !b.querySelector('.fld'));
+  }
+  insertField(band, kind) {
+    band.focus();
+    if (!(this.region === band && this.range)) { const r = document.createRange(); r.selectNodeContents(band); r.collapse(false); const s = getSelection(); s.removeAllRanges(); s.addRange(r); this.range = r; this.region = band; }
+    this.restoreRange();
+    document.execCommand('insertHTML', false, `<span class="fld" data-f="${kind}" contenteditable="false">1</span>&nbsp;`);
+    this.refreshBands(); this.version++; this.onChange(); this.saveRange();
+  }
+  bandHtml(band) {
+    const c = band.cloneNode(true);
+    c.querySelectorAll('[contenteditable]').forEach((n) => n.removeAttribute('contenteditable'));
+    c.querySelectorAll('.fld').forEach((n) => { n.textContent = '1'; });
+    return (c.textContent || '').trim() || c.querySelector('.fld') ? c.innerHTML : '';
   }
 
   onSelection() {
     if (!this.el.offsetParent) return;
     const s = getSelection();
-    if (!s.rangeCount || !this.editor.contains(s.anchorNode)) return;
+    if (!s.rangeCount || !this.regionOf(s.anchorNode)) return;
     this.saveRange();
     for (const [cmd, b] of Object.entries(this.stateBtns)) { let on = false; try { on = document.queryCommandState(cmd); } catch { /* ignore */ } b.classList.toggle('active', !!on); }
     try {
@@ -215,12 +251,12 @@ export class DocTab {
       const fam = cs.fontFamily.split(',')[0].replace(/["']/g, '').trim();
       if (![...this.fontSel.options].some((o) => o.value === fam)) this.fontSel.append(h('option', { value: fam }, fam));
       this.fontSel.value = fam;
-      this.tableRow.classList.toggle('hidden', !node.closest('td,th'));
+      this.tableRow.classList.toggle('hidden', !node.closest('td,th') || !this.editor.contains(node));
     }
   }
 
   exec(cmd, val = null) {
-    this.editor.focus();
+    (this.region || this.editor).focus();
     this.restoreRange();
     document.execCommand(cmd, false, val);
     this.afterEdit();
@@ -510,7 +546,7 @@ export class DocTab {
 
   async serialize(fmt) {
     const html = this.cleanHtml();
-    const common = { title: stripExt(this.name), pageSize: this.pageSize, margins: this.marginMm, pageNumbers: this.pageNumbers };
+    const common = { title: stripExt(this.name), pageSize: this.pageSize, margins: this.marginMm, pageNumbers: this.pageNumbers, headerHtml: this.bandHtml(this.hdr), footerHtml: this.bandHtml(this.ftr) };
     if (fmt === 'docx') return await window.folio.exportDocx({ ...common, html: `<!DOCTYPE html><html><head><meta charset="UTF-8"></head><body>${html}</body></html>` });
     if (fmt === 'pdf') return await window.folio.exportPdf({ ...common, html });
     if (fmt === 'rtf') return new TextEncoder().encode(htmlToRtf(this.editor, { pageSize: this.pageSize, marginMm: this.marginMm, title: common.title }));

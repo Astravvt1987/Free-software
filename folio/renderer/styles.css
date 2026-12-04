@@ -225,3 +225,15 @@ button, input, select { font-family: inherit; font-size: inherit; color: inherit
 
 #dropnote { position: fixed; inset: 12px; z-index: 300; display: none; align-items: center; justify-content: center; border: 3px dashed var(--accent); border-radius: 18px; background: rgba(223, 240, 242, .85); font-size: 22px; font-weight: 600; color: var(--accent-dark); pointer-events: none; }
 body.dragging #dropnote { display: flex; }
+
+/* header and footer bands */
+.hf { width: var(--pw); margin: 0 auto; background: #fff; box-shadow: 0 1px 5px rgba(0, 0, 0, .3); position: relative; z-index: 1; }
+.hf-header { margin-bottom: 6px; } .hf-footer { margin-top: 6px; }
+.hf-cap { display: flex; align-items: center; gap: 6px; padding: 3px var(--m); font-size: 11px; color: var(--muted); background: rgba(127,163,170,.14); }
+.hf-cap .btn { padding: 1px 8px; font-size: 11px; }
+.hf-body { padding: 6px var(--m); min-height: 1.6em; font-size: 10pt; color: #333; outline: none; }
+.hf-body.empty::before { content: attr(data-ph); color: #999; pointer-events: none; }
+.hf-body:focus { background: #f6fbfc; }
+.fld { background: #e6eef0; border-radius: 3px; padding: 0 4px; color: #345; user-select: all; }
+.fld[data-f="page"]::after { content: ''; } .hf-body .fld { font-size: .95em; }
+.hf-cap .spacer { flex: 1; }
