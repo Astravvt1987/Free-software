@@ -2,6 +2,7 @@
 const { DOMParser } = require('@xmldom/xmldom');
 const JSZip = require('jszip');
 
+let curMedia = {};
 const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const kids = (n, name) => Array.from(n.childNodes || []).filter((c) => c.nodeType === 1 && c.localName === name);
 const kid = (n, name) => kids(n, name)[0] || null;
@@ -52,7 +53,19 @@ function runPieces(p, state) {
           } else if (rn === 'instrText') { if (state.fld) state.fld.instr += rc.textContent || ''; }
           else if (state.fld && state.fld.phase === 'result' && fieldKind(state.fld.instr)) { /* skip cached result */ }
           else if (state.fld && state.fld.phase === 'instr') { /* inside field code */ }
-          else if (rn === 't') out.push({ text: wrap(esc(rc.textContent || '')), raw: rc.textContent || '' });
+          else if (rn === 't') {
+            const parts = String(rc.textContent || '').split('\t');
+            parts.forEach((part, k) => { if (k > 0) out.push({ tab: true }); if (part) out.push({ text: wrap(esc(part)), raw: part }); });
+          }
+          else if (rn === 'drawing') {
+            const blip = rc.getElementsByTagName('a:blip')[0];
+            const ext = rc.getElementsByTagName('wp:extent')[0];
+            const rid = blip && (blip.getAttribute('r:embed') || '');
+            if (rid && curMedia[rid]) {
+              const w = ext ? Math.round(parseInt(ext.getAttribute('cx'), 10) / 9525) : 0, hh = ext ? Math.round(parseInt(ext.getAttribute('cy'), 10) / 9525) : 0;
+              out.push({ text: `<img src="${curMedia[rid]}"${w ? ` width="${w}" height="${hh}" style="width:${w}px;height:${hh}px"` : ''} alt="">`, raw: '' });
+            }
+          }
           else if (rn === 'tab') out.push({ tab: true });
           else if (rn === 'br' || rn === 'cr') out.push({ text: '<br>', raw: '' });
         }
@@ -106,17 +119,31 @@ function blockHtml(parent) {
 
 const plain = (html) => html.replace(/<[^>]+>/g, '').replace(/&nbsp;|&emsp;/g, ' ').trim();
 
+const MIME = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', bmp: 'image/bmp', webp: 'image/webp' };
 async function partToHtml(zip, rels, id) {
   const target = rels[id]; if (!target) return '';
-  const file = zip.file('word/' + target.replace(/^\/?(word\/)?/, ''));
+  const partPath = 'word/' + target.replace(/^\/?(word\/)?/, '');
+  const file = zip.file(partPath);
   if (!file) return '';
+  // pictures used by this part
+  curMedia = {};
+  const relFile = zip.file(partPath.replace(/([^/]+)$/, '_rels/$1.rels'));
+  if (relFile) {
+    const rd = new DOMParser().parseFromString(await relFile.async('string'), 'text/xml');
+    for (const r of Array.from(rd.getElementsByTagName('Relationship'))) {
+      if (!/\/image$/.test(r.getAttribute('Type') || '')) continue;
+      const mp = 'word/' + String(r.getAttribute('Target')).replace(/^\/?(word\/)?/, '');
+      const mf = zip.file(mp); const ext = mp.split('.').pop().toLowerCase();
+      if (mf && MIME[ext]) curMedia[r.getAttribute('Id')] = `data:${MIME[ext]};base64,` + (await mf.async('base64'));
+    }
+  }
   const doc = new DOMParser().parseFromString(await file.async('string'), 'text/xml');
   const root = doc.documentElement;
   let html = blockHtml(root);
   const blank = '<p style="text-align:left;margin:0"><br></p>';
   while (html.startsWith(blank)) html = html.slice(blank.length);
   while (html.endsWith(blank)) html = html.slice(0, -blank.length);
-  return (plain(html) || /data-f=/.test(html)) ? html : '';
+  return (plain(html) || /data-f=|<img /.test(html)) ? html : '';
 }
 
 async function readHeaderFooter(filePath) {
@@ -133,55 +160,16 @@ async function readHeaderFooter(filePath) {
       const rd = new DOMParser().parseFromString(await relsFile.async('string'), 'text/xml');
       Array.from(rd.getElementsByTagName('Relationship')).forEach((r) => { rels[r.getAttribute('Id')] = r.getAttribute('Target'); });
     }
-    const pick = (tag) => {
+    const pick = (tag, type) => {
       const refs = Array.from(sect.getElementsByTagName('w:' + tag));
-      const def = refs.find((r) => attr(r, 'type') === 'default') || refs[0];
-      return def ? (def.getAttribute('r:id') || '') : '';
+      const hit = refs.find((r) => attr(r, 'type') === type) || (type === 'default' ? refs[0] : null);
+      return hit ? (hit.getAttribute('r:id') || '') : '';
     };
-    const header = await partToHtml(zip, rels, pick('headerReference'));
-    const footer = await partToHtml(zip, rels, pick('footerReference'));
     const titlePg = sect.getElementsByTagName('w:titlePg').length > 0;
-    return { headerHtml: header, footerHtml: footer, differentFirstPage: titlePg };
+    const res = { headerHtml: await partToHtml(zip, rels, pick('headerReference', 'default')), footerHtml: await partToHtml(zip, rels, pick('footerReference', 'default')), differentFirstPage: titlePg, firstHeaderHtml: '', firstFooterHtml: '' };
+    if (titlePg) { res.firstHeaderHtml = await partToHtml(zip, rels, pick('headerReference', 'first')); res.firstFooterHtml = await partToHtml(zip, rels, pick('footerReference', 'first')); }
+    return res;
   } catch (e) { console.error('header/footer read failed', e); return {}; }
 }
 
-// Cleans up header/footer parts written by html-to-docx and turns {{PAGE}} / {{NUMPAGES}} text into real Word fields.
-const W_NS = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
-async function applyFields(buf) {
-  const zip = await JSZip.loadAsync(buf);
-  let changed = false;
-  for (const name of Object.keys(zip.files)) {
-    if (!/^word\/(header|footer)\d*\.xml$/.test(name)) continue;
-    let xml = await zip.file(name).async('string');
-    // 1. no visible borders on layout tables
-    xml = xml.replace(/<tblBorders>[\s\S]*?<\/tblBorders>/g, (t) => t.replace(/(:val=")single(")/g, '$1nil$2'));
-    xml = xml.replace(/<w:tblBorders>[\s\S]*?<\/w:tblBorders>/g, (t) => t.replace(/(:val=")single(")/g, '$1nil$2'));
-    // 2. drop the blank paragraph html-to-docx puts first
-    xml = xml.replace(/(<(?:w:)?(?:hdr|ftr)\b[^>]*>\s*)<(w:)?p>\s*<(?:w:)?pPr>[\s\S]*?<\/(?:w:)?pPr>\s*<(?:w:)?r>\s*<(?:w:)?rPr\/>\s*<(?:w:)?t xml:space="preserve"\/>\s*<\/(?:w:)?r>\s*<\/(?:w:)?p>(?=\s*<(?:w:)?(?:p|tbl)\b)/, '$1');
-    // 3. real fields
-    xml = xml.replace(/<(w:)?r\b[^>]*>(?:(?!<\/(?:w:)?r>)[\s\S])*?<\/(?:w:)?r>/g, (run, pre) => {
-      if (!/\{\{(PAGE|NUMPAGES)\}\}/.test(run)) return run;
-      const x = pre || '';
-      const rPr = (run.match(new RegExp(`<${x}rPr>[\\s\\S]*?<\\/${x}rPr>|<${x}rPr\\/>`)) || [''])[0];
-      const tm = run.match(new RegExp(`<${x}t\\b[^>]*>([\\s\\S]*?)<\\/${x}t>`)); if (!tm) return run;
-      const R = (inner) => `<${x}r>${rPr}${inner}</${x}r>`;
-      const fc = (t) => `<${x}fldChar xmlns:w="${W_NS}" w:fldCharType="${t}"/>`;
-      return tm[1].split(/(\{\{(?:PAGE|NUMPAGES)\}\})/).filter((q) => q !== '').map((part) => {
-        const m = part.match(/^\{\{(PAGE|NUMPAGES)\}\}$/);
-        if (!m) return R(`<${x}t xml:space="preserve">${part}</${x}t>`);
-        return R(fc('begin')) + R(`<${x}instrText xml:space="preserve"> ${m[1]} </${x}instrText>`) + R(fc('separate')) + R(`<${x}t>1</${x}t>`) + R(fc('end'));
-      }).join('');
-    });
-    zip.file(name, xml); changed = true;
-  }
-  return changed ? await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' }) : buf;
-}
-
-// Header/footer HTML from the editor -> html-to-docx / PDF-template friendly HTML.
-function tokenise(html, forPdf) {
-  let h = String(html || '').replace(/<span[^>]*data-f="(page|pages)"[^>]*>[^<]*<\/span>/g, (_m, f) => (forPdf ? (f === 'page' ? '<span class="pageNumber"></span>' : '<span class="totalPages"></span>') : (f === 'page' ? '{{PAGE}}' : '{{NUMPAGES}}')));
-  h = h.replace(/ contenteditable="[^"]*"/g, '');
-  return h;
-}
-
-module.exports = { readHeaderFooter, applyFields, tokenise, plain };
+module.exports = { readHeaderFooter, plain };

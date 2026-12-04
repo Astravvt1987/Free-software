@@ -46,7 +46,7 @@ export function popupMenu(anchor, items) {
 document.execCommand('defaultParagraphSeparator', false, 'p');
 
 export class DocTab {
-  constructor({ name, path = null, format = null, html = '', headerHtml = '', footerHtml = '' }) {
+  constructor({ name, path = null, format = null, html = '', headerHtml = '', footerHtml = '', firstHeaderHtml = '', firstFooterHtml = '', diffFirst = false }) {
     this.type = 'doc';
     this.id = uid();
     this.name = name || 'Untitled document.docx';
@@ -57,6 +57,7 @@ export class DocTab {
     this.pageSize = 'A4';
     this.marginMm = 25.4;
     this.pageNumbers = false;
+    this.diffFirst = !!diffFirst;
     this.zoom = 1;
     this.range = null;
     this.onChange = () => {};
@@ -69,6 +70,8 @@ export class DocTab {
     this.editor.innerHTML = clean || '<p><br></p>';
     this.hdr.innerHTML = headerHtml ? sanitizeHtml(headerHtml) : '';
     this.ftr.innerHTML = footerHtml ? sanitizeHtml(footerHtml) : '';
+    this.fhdr.innerHTML = firstHeaderHtml ? sanitizeHtml(firstHeaderHtml) : '';
+    this.fftr.innerHTML = firstFooterHtml ? sanitizeHtml(firstFooterHtml) : '';
     this.refreshBands();
     this.applyPageSetup();
     this.updateStatus();
@@ -157,16 +160,18 @@ export class DocTab {
 
     // editor
     this.editor = h('div', { class: 'paper doc', contenteditable: 'true', spellcheck: 'true', role: 'textbox', 'aria-multiline': 'true', 'aria-label': 'Document' });
-    const mkBand = (kind, label) => {
+    const mkBand = (kind, label, first) => {
       const body = h('div', { class: 'hf-body doc', contenteditable: 'true', spellcheck: 'true', role: 'textbox', 'aria-multiline': 'true', 'aria-label': label, 'data-ph': `Click to add a ${kind}` });
-      const cap = h('div', { class: 'hf-cap', contenteditable: 'false' }, h('span', {}, `${label} (repeats on every page when saved as Word or PDF)`), h('span', { class: 'spacer' }),
+      const cap = h('div', { class: 'hf-cap', contenteditable: 'false' }, h('span', {}, first ? `${label} (page 1 only)` : `${label} (repeats on every page when saved as Word or PDF)`), h('span', { class: 'spacer' }),
         h('button', { class: 'btn sm', title: 'Insert the page number', onmousedown: (e) => e.preventDefault(), onclick: () => this.insertField(body, 'page') }, '+ Page number'),
         h('button', { class: 'btn sm', title: 'Insert the total number of pages', onmousedown: (e) => e.preventDefault(), onclick: () => this.insertField(body, 'pages') }, '+ Page count'));
-      return { wrap: h('div', { class: 'hf hf-' + kind }, cap, body), body };
+      return { wrap: h('div', { class: 'hf hf-' + kind + (first ? ' hf-first' : '') }, cap, body), body };
     };
-    const hb = mkBand('header', 'Header'), fb = mkBand('footer', 'Footer');
-    this.hdr = hb.body; this.ftr = fb.body;
-    this.paperWrap = h('div', { class: 'paper-wrap' }, hb.wrap, this.editor, fb.wrap);
+    const hb = mkBand('header', 'Header'), fb = mkBand('footer', 'Footer'), fhb = mkBand('header', 'First-page header', true), ffb = mkBand('footer', 'First-page footer', true);
+    this.hdr = hb.body; this.ftr = fb.body; this.fhdr = fhb.body; this.fftr = ffb.body;
+    this.bands = [this.hdr, this.ftr, this.fhdr, this.fftr];
+    this.firstWraps = [fhb.wrap, ffb.wrap];
+    this.paperWrap = h('div', { class: 'paper-wrap' }, fhb.wrap, hb.wrap, this.editor, fb.wrap, ffb.wrap);
     this.scrollEl = h('div', { class: 'doc-scroll' }, this.paperWrap);
     this.imgBar = h('div', { class: 'imgbar hidden' },
       [['25%', 0.25], ['50%', 0.5], ['75%', 0.75], ['100%', 1]].map(([l, f]) => h('button', { class: 'btn sm', onclick: () => this.sizeImage(f) }, l)),
@@ -187,7 +192,7 @@ export class DocTab {
     this.editor.addEventListener('paste', (e) => this.onPaste(e));
     this.editor.addEventListener('click', (e) => { if (e.target.tagName === 'IMG') this.showImgBar(e.target); else this.hideImgBar(); });
     this.editor.addEventListener('blur', () => this.saveRange());
-    for (const band of [this.hdr, this.ftr]) {
+    for (const band of this.bands) {
       band.addEventListener('input', () => { this.refreshBands(); this.version++; this.onChange(); });
       band.addEventListener('blur', () => this.saveRange());
       band.addEventListener('paste', (e) => { e.preventDefault(); const t = (e.clipboardData || window.clipboardData).getData('text/plain'); document.execCommand('insertText', false, t); });
@@ -204,7 +209,7 @@ export class DocTab {
 
   // ---------- selection helpers ----------
   // the part of the page the cursor is in: the body, the header or the footer
-  regionOf(node) { return [this.hdr, this.ftr].find((b) => b.contains(node)) || (this.editor.contains(node) ? this.editor : null); }
+  regionOf(node) { return this.bands.find((b) => b.contains(node)) || (this.editor.contains(node) ? this.editor : null); }
   saveRange() {
     const s = getSelection();
     const r = s.rangeCount ? this.regionOf(s.anchorNode) : null;
@@ -215,7 +220,8 @@ export class DocTab {
     if (this.range && !(s.rangeCount && this.regionOf(s.anchorNode))) { s.removeAllRanges(); s.addRange(this.range); }
   }
   refreshBands() {
-    for (const b of [this.hdr, this.ftr]) b.classList.toggle('empty', !(b.textContent || '').trim() && !b.querySelector('.fld'));
+    for (const b of this.bands) b.classList.toggle('empty', !(b.textContent || '').trim() && !b.querySelector('.fld, img'));
+    this.firstWraps.forEach((w) => w.classList.toggle('hidden', !this.diffFirst));
   }
   insertField(band, kind) {
     band.focus();
@@ -224,11 +230,53 @@ export class DocTab {
     document.execCommand('insertHTML', false, `<span class="fld" data-f="${kind}" contenteditable="false">1</span>&nbsp;`);
     this.refreshBands(); this.version++; this.onChange(); this.saveRange();
   }
-  bandHtml(band) {
-    const c = band.cloneNode(true);
-    c.querySelectorAll('[contenteditable]').forEach((n) => n.removeAttribute('contenteditable'));
-    c.querySelectorAll('.fld').forEach((n) => { n.textContent = '1'; });
-    return (c.textContent || '').trim() || c.querySelector('.fld') ? c.innerHTML : '';
+  // What the band holds, as simple paragraphs and runs the main process can write to Word or PDF
+  bandModel(band) {
+    const base = getComputedStyle(band);
+    const hex = (c) => { const m = c.match(/\d+/g); return m && m.length >= 3 ? m.slice(0, 3).map((n) => (+n).toString(16).padStart(2, '0')).join('') : ''; };
+    const style = (el) => {
+      const cs = getComputedStyle(el), o = {};
+      if (parseInt(cs.fontWeight, 10) >= 600 && parseInt(base.fontWeight, 10) < 600) o.b = true;
+      if (cs.fontStyle === 'italic') o.i = true;
+      if ((cs.textDecorationLine || '').includes('underline')) o.u = true;
+      if (cs.color !== base.color) o.color = hex(cs.color);
+      const pt = Math.round(parseFloat(cs.fontSize) * 0.75 * 2) / 2;
+      if (cs.fontSize !== base.fontSize) o.size = pt;
+      return o;
+    };
+    const paras = []; let cur = null, ci = 0, inCell = false;
+    const start = (el) => { const cs = getComputedStyle(el || band); const a = cs.textAlign; cur = { align: a === 'center' ? 'center' : a === 'right' || a === 'end' ? 'right' : 'left', border: parseFloat(cs.borderBottomWidth) > 0 && cs.borderBottomStyle !== 'none' ? 'bottom' : parseFloat(cs.borderTopWidth) > 0 && cs.borderTopStyle !== 'none' ? 'top' : '', cells: [[]] }; ci = 0; paras.push(cur); };
+    const push = (run) => { if (!cur) start(band); cur.cells[ci].push(run); };
+    const walk = (node) => {
+      for (const c of node.childNodes) {
+        if (c.nodeType === 3) {
+          const parts = c.nodeValue.replace(/[\r\n]+/g, ' ').replace(/ /g, ' ').split('\t');
+          const st = style(c.parentElement);
+          parts.forEach((t, k) => { if (k) { if (!cur) start(band); cur.cells.push([]); ci++; } if (t.replace(/\s+/g, '')) push({ t: t.replace(/\s+/g, ' '), ...st }); });
+        } else if (c.nodeType === 1) {
+          const tag = c.tagName;
+          if (tag === 'BR') push({ t: '\n' });
+          else if (c.classList.contains('fld')) push({ f: c.dataset.f === 'pages' ? 'pages' : 'page', ...style(c) });
+          else if (tag === 'IMG') { if (/^data:image\//.test(c.src)) push({ img: c.src, w: c.width || c.naturalWidth || 60, h: c.height || c.naturalHeight || 60 }); }
+          else if (tag === 'TABLE') {
+            for (const tr of c.querySelectorAll('tr')) {
+              start(tr.cells[0] || tr);
+              inCell = true;
+              [...tr.cells].forEach((td, k) => { if (k) { cur.cells.push([]); ci++; } walk(td); });
+              inCell = false; cur = null;
+            }
+          } else if (/^(P|DIV|H[1-6]|LI|BLOCKQUOTE)$/.test(tag) && !inCell) { cur = null; start(c); walk(c); cur = null; }
+          else walk(c);
+        }
+      }
+    };
+    walk(band);
+    // tidy: trailing spaces, empty paragraphs
+    for (const p of paras) for (const cell of p.cells) { const f = cell[0], l = cell[cell.length - 1]; if (f && f.t) f.t = f.t.replace(/^\s+/, ''); if (l && l.t) l.t = l.t.replace(/\s+$/, ''); }
+    return { paras: paras.filter((p) => p.cells.some((cell) => cell.length)) };
+  }
+  hfPayload() {
+    return { header: this.bandModel(this.hdr), footer: this.bandModel(this.ftr), firstHeader: this.bandModel(this.fhdr), firstFooter: this.bandModel(this.fftr), diffFirst: this.diffFirst };
   }
 
   onSelection() {
@@ -434,15 +482,17 @@ export class DocTab {
     const marg = h('select', { class: 'field' }, MARGINS.map((m) => h('option', { value: m.mm }, m.label)));
     marg.value = String(MARGINS.find((m) => Math.abs(m.mm - this.marginMm) < 0.05)?.mm ?? 25.4);
     const nums = h('input', { type: 'checkbox' }); nums.checked = this.pageNumbers;
+    const first = h('input', { type: 'checkbox' }); first.checked = this.diffFirst;
     const r = await modal({
       title: 'Page setup',
       body: [h('label', { class: 'lbl' }, 'Paper size'), size, h('label', { class: 'lbl' }, 'Margins'), marg,
-        h('label', { class: 'chk', style: { marginTop: '12px' } }, nums, 'Show page numbers in PDF and Word files')],
+        h('label', { class: 'chk', style: { marginTop: '12px' } }, nums, 'Show page numbers in PDF and Word files (when there is no footer)'),
+        h('label', { class: 'chk', style: { marginTop: '8px' } }, first, 'Different header and footer on the first page')],
       buttons: [{ label: 'Cancel', value: null }, { label: 'Apply', value: true, primary: true }]
     });
     if (r !== true) return;
-    this.pageSize = size.value; this.marginMm = parseFloat(marg.value); this.pageNumbers = nums.checked;
-    this.applyPageSetup(); this.version++; this.onChange();
+    this.pageSize = size.value; this.marginMm = parseFloat(marg.value); this.pageNumbers = nums.checked; this.diffFirst = first.checked;
+    this.refreshBands(); this.applyPageSetup(); this.version++; this.onChange();
   }
 
   updateStatus() {
@@ -546,7 +596,7 @@ export class DocTab {
 
   async serialize(fmt) {
     const html = this.cleanHtml();
-    const common = { title: stripExt(this.name), pageSize: this.pageSize, margins: this.marginMm, pageNumbers: this.pageNumbers, headerHtml: this.bandHtml(this.hdr), footerHtml: this.bandHtml(this.ftr) };
+    const common = { title: stripExt(this.name), pageSize: this.pageSize, margins: this.marginMm, pageNumbers: this.pageNumbers, hf: this.hfPayload() };
     if (fmt === 'docx') return await window.folio.exportDocx({ ...common, html: `<!DOCTYPE html><html><head><meta charset="UTF-8"></head><body>${html}</body></html>` });
     if (fmt === 'pdf') return await window.folio.exportPdf({ ...common, html });
     if (fmt === 'rtf') return new TextEncoder().encode(htmlToRtf(this.editor, { pageSize: this.pageSize, marginMm: this.marginMm, title: common.title }));
@@ -624,7 +674,7 @@ export class DocTab {
   }
 
   async print() {
-    try { await window.folio.printDoc({ html: this.cleanHtml(), pageSize: this.pageSize, margins: this.marginMm, title: stripExt(this.name) }); }
+    try { await window.folio.printDoc({ html: this.cleanHtml(), pageSize: this.pageSize, margins: this.marginMm, title: stripExt(this.name), hf: this.hfPayload() }); }
     catch (e) { toast('Could not print: ' + e.message, 'error'); }
   }
 

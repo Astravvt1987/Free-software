@@ -127,7 +127,7 @@ async function readForRenderer(p) {
         ]
       });
       const hf = await require('./lib/docx-hf').readHeaderFooter(p);
-      return { kind, path: p, name, format: 'docx', html: result.value, headerHtml: hf.headerHtml || '', footerHtml: hf.footerHtml || '', differentFirstPage: !!hf.differentFirstPage };
+      return { kind, path: p, name, format: 'docx', html: result.value, headerHtml: hf.headerHtml || '', footerHtml: hf.footerHtml || '', firstHeaderHtml: hf.firstHeaderHtml || '', firstFooterHtml: hf.firstFooterHtml || '', differentFirstPage: !!hf.differentFirstPage };
     }
     const text = await fs.promises.readFile(p, 'utf8');
     if (ext === '.html' || ext === '.htm') return { kind, path: p, name, format: 'html', html: text };
@@ -351,12 +351,18 @@ ipcMain.handle('file:ask-save-path', async (_e, { defaultPath, filters, title })
 ipcMain.handle('shell:show', async (_e, p) => { shell.showItemInFolder(p); });
 
 // Word-processor exports
-ipcMain.handle('doc:export-docx', async (_e, { html, title, pageSize, margins, pageNumbers, headerHtml, footerHtml }) => {
-  const hf = require('./lib/docx-hf');
-  const hasHeader = !!(headerHtml && (hf.plain(headerHtml) || /data-f=/.test(headerHtml)));
-  const hasFooter = !!(footerHtml && (hf.plain(footerHtml) || /data-f=/.test(footerHtml)));
+// `hf` is what the editor sends for headers and footers: { header, footer, firstHeader, firstFooter, diffFirst } (see lib/hf-write.js)
+const hfWithAuto = (hf, pageNumbers, hw) => {
+  const set = { header: hf && hf.header, footer: hf && hf.footer, firstHeader: hf && hf.firstHeader, firstFooter: hf && hf.firstFooter, diffFirst: !!(hf && hf.diffFirst) };
+  if (pageNumbers && hw.isEmptyModel(set.footer)) set.footer = { paras: [{ align: 'center', cells: [[{ f: 'page' }, { t: ' / ' }, { f: 'pages' }]] }] };
+  return set;
+};
+
+ipcMain.handle('doc:export-docx', async (_e, { html, title, pageSize, margins, pageNumbers, hf }) => {
+  const hw = require('./lib/hf-write');
   const HTMLtoDOCX = require('html-to-docx');
   const mm = (v) => Math.round((v / 25.4) * 1440); // mm -> twips
+  const pageW = pageSize === 'Letter' ? 12240 : 11906;
   const opts = {
     title: title || 'Document',
     orientation: 'portrait',
@@ -364,57 +370,47 @@ ipcMain.handle('doc:export-docx', async (_e, { html, title, pageSize, margins, p
     margins: { top: mm(margins), right: mm(margins), bottom: mm(margins), left: mm(margins), header: 720, footer: 720, gutter: 0 },
     font: 'Calibri',
     fontSize: 22,
-    table: { row: { cantSplit: true } },
-    header: hasHeader,
-    footer: hasFooter || !!pageNumbers,
-    pageNumber: !hasFooter && !!pageNumbers
+    table: { row: { cantSplit: true } }
   };
-  const doc = (x) => `<!DOCTYPE html><html><head><meta charset="UTF-8"></head><body>${hf.tokenise(x, false)}</body></html>`;
-  const footerArg = hasFooter ? doc(footerHtml) : (pageNumbers ? '<p></p>' : null);
-  const out = await HTMLtoDOCX(html, hasHeader ? doc(headerHtml) : null, opts, footerArg);
+  const out = await HTMLtoDOCX(html, null, opts, null);
   let buf = Buffer.isBuffer(out) ? out : Buffer.from(await out.arrayBuffer());
-  if (hasHeader || hasFooter) buf = await hf.applyFields(buf);
+  buf = await hw.inject(buf, hfWithAuto(hf, pageNumbers, hw), pageW - 2 * mm(margins));
   return new Uint8Array(buf);
 });
 
-ipcMain.handle('doc:export-pdf', async (_e, { html, pageSize, margins, pageNumbers, title, headerHtml, footerHtml }) => {
-  const hf = require('./lib/docx-hf');
-  const hasHeader = !!(headerHtml && (hf.plain(headerHtml) || /data-f=/.test(headerHtml)));
-  const hasFooter = !!(footerHtml && (hf.plain(footerHtml) || /data-f=/.test(footerHtml)));
+ipcMain.handle('doc:export-pdf', async (_e, { html, pageSize, margins, pageNumbers, title, hf }) => {
+  const hw = require('./lib/hf-write');
+  const set = hfWithAuto(hf, false, hw);
+  const useBoxes = hw.hasAny(set, pageNumbers);
   const win = new BrowserWindow({ show: false, webPreferences: { sandbox: true, javascript: false } });
   try {
+    const pageRule = useBoxes ? hw.pageCss({ pageSize, marginMm: margins, set, pageNumbers }) : `@page { size: ${pageSize === 'Letter' ? 'Letter' : 'A4'}; margin: 0; }`;
     const page = `<!doctype html><html><head><meta charset="utf-8"><title>${(title || '').replace(/</g, '')}</title>
 <style>
-  @page { size: ${pageSize === 'Letter' ? 'Letter' : 'A4'}; margin: 0; }
+  ${pageRule}
   html,body { margin:0; padding:0; background:#fff; }
   body { font-family: Calibri, 'Segoe UI', Arial, sans-serif; font-size: 11pt; color:#000; line-height:1.35; }
   ${require('./renderer/doc-css.js')}
 </style></head><body><div class="doc">${html}</div></body></html>`;
     await win.loadURL('data:text/html;charset=utf-8;base64,' + Buffer.from(page, 'utf8').toString('base64'));
     const inch = margins / 25.4;
-    const band = (x) => `<div style="width:100%;box-sizing:border-box;padding:0 ${inch}in;font-size:9px;font-family:Arial,sans-serif;color:#555;-webkit-print-color-adjust:exact;">${hf.tokenise(x, true)}</div>`;
-    const footer = hasFooter ? band(footerHtml) : `<div style="width:100%;font-size:9px;font-family:Arial,sans-serif;color:#555;text-align:center;"><span class="pageNumber"></span> / <span class="totalPages"></span></div>`;
-    const header = hasHeader ? band(headerHtml) : '<span></span>';
-    const data = await win.webContents.printToPDF({
-      pageSize: pageSize === 'Letter' ? 'Letter' : 'A4',
-      printBackground: true,
-      margins: { top: inch, bottom: inch, left: inch, right: inch },
-      displayHeaderFooter: !!pageNumbers || hasHeader || hasFooter,
-      headerTemplate: header,
-      footerTemplate: footer,
-      preferCSSPageSize: false
-    });
+    const data = await win.webContents.printToPDF(useBoxes
+      ? { pageSize: pageSize === 'Letter' ? 'Letter' : 'A4', printBackground: true, preferCSSPageSize: true }
+      : { pageSize: pageSize === 'Letter' ? 'Letter' : 'A4', printBackground: true, margins: { top: inch, bottom: inch, left: inch, right: inch }, preferCSSPageSize: false });
     return new Uint8Array(data);
   } finally {
     win.destroy();
   }
 });
 
-ipcMain.handle('doc:print', async (_e, { html, pageSize, margins, title }) => {
+ipcMain.handle('doc:print', async (_e, { html, pageSize, margins, title, hf }) => {
+  const hw = require('./lib/hf-write');
+  const set = hfWithAuto(hf, false, hw);
   const win = new BrowserWindow({ show: false, webPreferences: { sandbox: true, javascript: false } });
   try {
+    const pageRule = hw.hasAny(set, false) ? hw.pageCss({ pageSize, marginMm: margins, set, pageNumbers: false }) : `@page { size: ${pageSize === 'Letter' ? 'Letter' : 'A4'}; margin: ${margins}mm; }`;
     const page = `<!doctype html><html><head><meta charset="utf-8"><title>${(title || '').replace(/</g, '')}</title>
-<style>@page { size: ${pageSize === 'Letter' ? 'Letter' : 'A4'}; margin: ${margins}mm; }
+<style>${pageRule}
 html,body{margin:0;padding:0;background:#fff;} body{font-family:Calibri,'Segoe UI',Arial,sans-serif;font-size:11pt;line-height:1.35;}
 ${require('./renderer/doc-css.js')}</style></head><body><div class="doc">${html}</div></body></html>`;
     await win.loadURL('data:text/html;charset=utf-8;base64,' + Buffer.from(page, 'utf8').toString('base64'));
