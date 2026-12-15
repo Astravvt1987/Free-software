@@ -50,8 +50,9 @@ export function popupMenu(anchor, items) {
 document.execCommand('defaultParagraphSeparator', false, 'p');
 
 export class DocTab {
-  constructor({ name, path = null, format = null, html = '', headerHtml = '', footerHtml = '', firstHeaderHtml = '', firstFooterHtml = '', diffFirst = false, page = null }) {
+  constructor({ name, path = null, format = null, html = '', headerHtml = '', footerHtml = '', firstHeaderHtml = '', firstFooterHtml = '', diffFirst = false, page = null, baseFont = '', baseSize = 0 }) {
     this.type = 'doc';
+    this.baseFont = baseFont; this.baseSize = baseSize;
     this.id = uid();
     this.name = name || 'Untitled document.docx';
     this.path = path;
@@ -170,6 +171,9 @@ export class DocTab {
 
     // editor
     this.editor = h('div', { class: 'paper doc', contenteditable: 'true', spellcheck: 'true', role: 'textbox', 'aria-multiline': 'true', 'aria-label': 'Document' });
+    // the Word file's own default font and size
+    if (this.baseFont) this.editor.style.fontFamily = `'${String(this.baseFont).replace(/['"<>]/g, '')}', Calibri, Arial, sans-serif`;
+    if (this.baseSize) this.editor.style.fontSize = this.baseSize + 'pt';
     const mkBand = (kind, label, first) => {
       const body = h('div', { class: 'hf-body doc', contenteditable: 'true', spellcheck: 'true', role: 'textbox', 'aria-multiline': 'true', 'aria-label': label, 'data-ph': `Click to add a ${kind}` });
       const cap = h('div', { class: 'hf-cap', contenteditable: 'false' }, h('span', {}, first ? `${label} (page 1 only)` : `${label} (repeats on every page when saved as Word or PDF)`), h('span', { class: 'spacer' }),

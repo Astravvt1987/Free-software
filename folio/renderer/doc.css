@@ -16,3 +16,6 @@
 .doc pre, .doc code { font-family: Consolas, 'Courier New', monospace; font-size: 10pt; }
 .doc pre { background: #f4f6f7; padding: 8pt; border-radius: 3px; white-space: pre-wrap; }
 .doc .page-break { page-break-after: always; break-after: page; height: 0; border: 0; margin: 0; padding: 0; }
+
+.doc td p, .doc th p { margin: 0; }
+.doc table { max-width: 100%; }

@@ -126,12 +126,21 @@ async function readForRenderer(p) {
       const base = (n) => { const m = /^heading (\d)$/i.exec(n || ''); return m ? 'h' + m[1] : /^title$/i.test(n || '') ? 'h1.title' : /^subtitle$/i.test(n || '') ? 'p.subtitle' : 'p'; };
       const combos = new Set();
       const tag = (para) => { if (para.numbering || !AL[para.alignment]) return para; const name = (para.styleName || 'Normal') + '||' + AL[para.alignment]; combos.add(name); return { ...para, styleName: name }; };
-      const xf = mammoth.transforms.paragraph(tag);
+      const lay = await require('./lib/docx-layout').readLayout(p);
+      const runSeen = new Set();
+      const tagRun = (run) => { if (run.styleName || (!run.fontSize && !run.font)) return run; const sz = run.fontSize && Math.abs(run.fontSize - (lay.size || 0)) > 0.1 ? run.fontSize : 0; const fn = run.font && run.font !== lay.font && !/[|'"<>]/.test(run.font) ? run.font : ''; if (!sz && !fn) return run; const name = 'fx|' + (sz || '') + '|' + fn; runSeen.add(name); return { ...run, styleName: name }; };
+      const xfP = mammoth.transforms.paragraph(tag), xfR = mammoth.transforms.run(tagRun);
+      const xf = (d) => xfR(xfP(d));
       await mammoth.convertToHtml({ path: p }, { styleMap: baseMap, transformDocument: xf });
       const maps = [...combos].map((name) => { const [st, al] = name.split('||'); const b = base(st === 'Normal' ? '' : st); const [tg, cls] = b.split('.'); return `p[style-name='${name.replace(/'/g, "\\'")}'] => ${tg}.${cls ? cls + '.' : ''}al-${al}:fresh`; });
-      const result = await mammoth.convertToHtml({ path: p }, { styleMap: [...maps, ...baseMap], transformDocument: xf });
+      const runMaps = [...runSeen].map((n) => `r[style-name='${n.replace(/'/g, "\\'")}'] => span.fx-${[...runSeen].indexOf(n)}:fresh`);
+      const result = await mammoth.convertToHtml({ path: p }, { styleMap: [...maps, ...runMaps, ...baseMap], transformDocument: xf });
+      const fxCss = [...runSeen].map((n, i) => { const [, sz, fn] = n.split('|'); return [`fx-${i}`, (fn ? `font-family:'${fn}',Arial,sans-serif;` : '') + (sz ? `font-size:${sz}pt;` : '')]; });
+      let html = result.value;
+      for (const [c, css] of fxCss) html = html.split(`<span class="${c}">`).join(`<span style="${css}">`);
+      html = require('./lib/docx-layout').applyTables(html, lay.tables);
       const hf = await require('./lib/docx-hf').readHeaderFooter(p);
-      return { kind, path: p, name, format: 'docx', html: result.value, page: hf.page || null, headerHtml: hf.headerHtml || '', footerHtml: hf.footerHtml || '', firstHeaderHtml: hf.firstHeaderHtml || '', firstFooterHtml: hf.firstFooterHtml || '', differentFirstPage: !!hf.differentFirstPage };
+      return { kind, path: p, name, format: 'docx', html, baseFont: lay.font || '', baseSize: lay.size || 0, page: hf.page || null, headerHtml: hf.headerHtml || '', footerHtml: hf.footerHtml || '', firstHeaderHtml: hf.firstHeaderHtml || '', firstFooterHtml: hf.firstFooterHtml || '', differentFirstPage: !!hf.differentFirstPage };
     }
     const text = await fs.promises.readFile(p, 'utf8');
     if (ext === '.html' || ext === '.htm') return { kind, path: p, name, format: 'html', html: text };
